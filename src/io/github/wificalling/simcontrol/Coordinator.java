@@ -1,0 +1,128 @@
+package io.github.wificalling.simcontrol;
+import android.content.Context;
+import android.os.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+final class Coordinator {
+ static final ExecutorService WORK=Executors.newSingleThreadExecutor();
+ static volatile boolean busy;
+ interface Progress{void show(String text);}
+ private final Context context;private final Progress progress;
+ Coordinator(Context c,Progress p){context=c.getApplicationContext();progress=p;}
+ Bundle state(){return Contract.call(context,"snapshot",null);}
+ private void phase(int s,String text){ActivationTrace.write(context,s,"phase="+text);Bundle b=new Bundle();b.putString(Contract.k(s,"phase"),text);Contract.call(context,"report",b);progress.show("卡 "+(s+1)+"："+text);}
+ void check(long epoch)throws Exception{Bundle b=state();if(b.getLong("epoch")!=epoch||b.getBoolean("override"))throw new IllegalStateException("操作已取消，请重新确认");if(SystemClock.elapsedRealtime()-b.getLong("phoneTime",0)>5000||b.getInt("phonePid",-1)<1)throw new IllegalStateException("电话服务尚未连接");}
+ void radio(long epoch)throws Exception{
+  check(epoch);Bundle b=state();Policy.Plan plan=new Policy.Plan(Contract.mask(b,"cell"),Contract.mask(b,"wfc"));
+  for(int s=0;s<2;s++)if((plan.wfcMask&(1<<s))==0)wfc(s,false,epoch);
+  progress.show("正在应用蜂窝与 Wi-Fi 配置…");
+  Bundle q=new Bundle();q.putInt("mask",plan.radioMask);q.putBoolean("airplane",plan.airplane);q.putInt("wifi",plan.wifi);Rpc.request(context,"phone","radio",-1,q,epoch);check(epoch);
+  long end=SystemClock.elapsedRealtime()+30000;
+  while(SystemClock.elapsedRealtime()<end){check(epoch);b=state();boolean matches=true;for(int s=0;s<2;s++)if(b.getInt(Contract.k(s,"simState"),-1)!=android.telephony.TelephonyManager.SIM_STATE_ABSENT&&b.getInt(Contract.k(s,"radio"),-1)!=((plan.radioMask>>s)&1))matches=false;if(matches)return;Thread.sleep(500);}
+  throw new IllegalStateException("蜂窝状态尚未达到配置目标，请查询状态");
+ }
+ void wfc(int s,boolean on,long epoch)throws Exception{Bundle args=new Bundle();args.putBoolean("on",on);args.putString("identity",state().getString(Contract.k(s,"identity"),""));Rpc.request(context,"phone","wfc",s,args,epoch);}
+ void prepare(int slot,long epoch,boolean automatic)throws Exception{prepareBatch(1<<slot,epoch,automatic);}
+ void prepareBatch(int mask,long epoch,boolean automatic)throws Exception{
+  check(epoch);Bundle sampled=state();
+  if(!sampled.getBoolean("wifiReconnectReady"))throw new IllegalStateException("请重启手机以加载 Wi-Fi 重连与保护豁免");
+  if(mask<1||mask>3)throw new IllegalArgumentException("mask");
+  if(!sampled.getBoolean("wifi"))throw new IllegalStateException("请先连接 Wi-Fi");
+  String[] targets=new String[2];int opened=0;
+  for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){String k=Contract.k(slot,"");
+   if(!sampled.getBoolean(k+"wfc")||!Contract.bound(sampled,slot)||!sampled.getBoolean(k+"imsSender"))throw new IllegalStateException("请确认此 SIM 的国家码与 IMS 方案");
+   if(Contract.blocked(sampled,slot))throw new IllegalStateException("等待保护条件解除");
+   boolean fix=sampled.getBoolean(k+"fixCountry",true);String target=CountryPolicy.normalize(fix?sampled.getString(k+"country",""):sampled.getString(k+"acceptedCountry",""));
+   if(fix&&target.isEmpty())target=CountryPolicy.normalize(sampled.getString(k+"simCountry",""));
+   if(target.isEmpty())throw new IllegalStateException("请确认有效国家码");targets[slot]=target;
+  }
+  try{
+   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){String k=Contract.k(slot,"");
+    checkSession(slot,epoch,sampled);if(automatic&&sampled.getBoolean(k+"paused"))verifyRestore(slot,sampled);
+    phase(slot,"正在启动 VoWiFi，准备写入国家码与 IMS 能力…");opened|=1<<slot;wfc(slot,true,epoch);
+    boolean ready=false;long end=SystemClock.elapsedRealtime()+30000;
+    while(SystemClock.elapsedRealtime()<end){checkSession(slot,epoch,sampled);
+     if(sampled.getBoolean(k+"fixCountry",true)){phase(slot,"正在更新国家码 "+targets[slot]+"…");sendCountry(slot,sampled.getString(k+"identity",""),targets[slot],epoch);}
+     NativeTools.Country country=NativeTools.country(context,slot);checkSession(slot,epoch,sampled);cacheCountry(slot,country,sampled);
+     if(targets[slot].equals(country.valid())){ready=true;break;}
+     if(!sampled.getBoolean(k+"fixCountry",true))throw new IllegalStateException("启动后国家码变化，请刷新并重新确认");Thread.sleep(2000);
+    }
+    if(!ready)throw new IllegalStateException("国家码未实际读回 "+targets[slot]);
+    finishSms(slot,epoch,sampled);
+   }
+   // Wi-Fi is shared: all selected SIMs are prepared before a single reconnect.
+   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){
+    checkSession(slot,epoch,sampled);NativeTools.Country country=NativeTools.country(context,slot);SmsModel sms=NativeTools.sms(context,slot);checkSession(slot,epoch,sampled);cacheCountry(slot,country,sampled);cacheSms(slot,sms,sampled);
+    if(!targets[slot].equals(country.valid()))throw new IllegalStateException("重连前国家码已变化");requireSms(slot,sms,sampled);
+   }
+   int owner=(mask&1)!=0?0:1;Bundle request=new Bundle();request.putString("identity",sampled.getString(Contract.k(owner,"identity"),""));
+   phase(owner,"配置已核验，正在重连当前 Wi-Fi…");Rpc.request(context,"phone","wifiReconnect",owner,request,epoch);
+   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){String k=Contract.k(slot,"");
+    phase(slot,"Wi-Fi 已重连，等待 VoWiFi 恢复…");boolean ready=false;long end=SystemClock.elapsedRealtime()+45000;
+    while(SystemClock.elapsedRealtime()<end){checkSession(slot,epoch,sampled);Bundle current=state();
+     if(current.getBoolean(k+"wfcAvailable")){
+      Bundle query=new Bundle();query.putString("identity",sampled.getString(k+"identity",""));
+      try{Rpc.request(context,"ims","networkStatus",slot,query,epoch);current=state();ready=StatusViewModel.networkImsFresh(current,slot)&&current.getInt(k+"networkImsState",-1)==1&&current.getInt(k+"networkImsRat",-1)==18;}catch(Exception transientState){checkSession(slot,epoch,sampled);}
+      if(ready)break;
+     }Thread.sleep(500);
+    }
+    if(!ready)throw new IllegalStateException("Wi-Fi 已重连，VoWiFi 尚未恢复");
+    // A reconnect is followed by verification only; never silently write or reconnect again.
+    for(int read=0;read<3;read++){checkSession(slot,epoch,sampled);NativeTools.Country country=NativeTools.country(context,slot);SmsModel sms=NativeTools.sms(context,slot);checkSession(slot,epoch,sampled);cacheCountry(slot,country,sampled);cacheSms(slot,sms,sampled);
+     if(!targets[slot].equals(country.valid()))throw new IllegalStateException("Wi-Fi 重连后国家码读回不一致");requireSms(slot,sms,sampled);if(read<2)Thread.sleep(2000);
+    }
+    if(!state().getBoolean(k+"wfcAvailable"))throw new IllegalStateException("核验后 VoWiFi 尚未可用");
+   }
+   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){Bundle mark=new Bundle();mark.putInt("slot",slot);Contract.call(context,"recovered",mark);ActivationTrace.write(context,slot,"complete after_wifi_reconnect country="+targets[slot]);phase(slot,"VoWiFi 已恢复，国家码与 IMS 能力已核验");}
+  }catch(Exception failure){
+   long closingEpoch=epoch;boolean canClose=state().getLong("epoch")==epoch;
+   for(int slot=0;slot<2;slot++)if((opened&(1<<slot))!=0){ActivationTrace.write(context,slot,"failure-before-close="+failure.getMessage());
+    if(canClose)try{Bundle stop=new Bundle();stop.putInt("slot",slot);stop.putLong("expectedEpoch",closingEpoch);stop.putString("identity",sampled.getString(Contract.k(slot,"identity"),""));stop.putString("reason",failure.getMessage());Bundle stopped=Contract.call(context,"preparationFailed",stop);
+     canClose=stopped.getBoolean("stopped");if(canClose){closingEpoch=stopped.getLong("epoch");wfc(slot,false,closingEpoch);}
+    }catch(Exception close){failure.addSuppressed(close);}
+   }
+   throw failure;
+  }
+ }
+ private void requireSms(int slot,SmsModel sms,Bundle sampled){String k=Contract.k(slot,"");boolean matches=sampled.getBoolean(k+"overwrite")?SmsActivation.matches(sms,sampled.getInt(k+"master",1),sampled.getInt(k+"home",0),sampled.getInt(k+"roaming",0)):sms.present&&NativeTools.smsKey(sms).equals(sampled.getString(k+"acceptedSms",""));if(!matches)throw new IllegalStateException("IMS 能力读回不一致，请查询状态");}
+ private void checkSession(int slot,long epoch,Bundle initial)throws Exception{
+  check(epoch);Bundle now=state();String k=Contract.k(slot,"");
+  if(!initial.getString(k+"identity","").equals(now.getString(k+"identity",""))||initial.getInt("imsPid",-1)!=now.getInt("imsPid",-2)||initial.getLong(k+"imsHalEpoch",-1)!=now.getLong(k+"imsHalEpoch",-2)||!now.getBoolean(k+"intent")||!now.getBoolean(k+"wfc")||Contract.blocked(now,slot)||!now.getBoolean("wifi"))throw new IllegalStateException("IMS 或网络条件已变化，停止操作");
+ }
+ private SmsModel finishSms(int s,long epoch,Bundle initial)throws Exception{
+  String k=Contract.k(s,"");phase(s,"正在核验启动后的 IMS 短信与能力…");NativeTools.Guard guard=()->checkSession(s,epoch,initial);
+  return SmsActivation.settle(new SmsActivation.Session(){
+   public void check()throws Exception{guard.check();}
+   public SmsModel read()throws Exception{guard.check();SmsModel value=NativeTools.sms(context,s);guard.check();cacheSms(s,value,initial);return value;}
+   public SmsModel apply()throws Exception{phase(s,"正在写入并同步已确认的 IMS 方案…");SmsModel value=NativeTools.applySms(context,s,initial.getInt(k+"master",1),initial.getInt(k+"home",0),initial.getInt(k+"roaming",0),guard);guard.check();cacheSms(s,value,initial);return value;}
+   public void pause()throws Exception{Thread.sleep(2000);guard.check();}
+  },initial.getBoolean(k+"overwrite"),initial.getInt(k+"master",1),initial.getInt(k+"home",0),initial.getInt(k+"roaming",0),initial.getString(k+"acceptedSms",""));
+ }
+ void cacheCountry(int s,NativeTools.Country c,Bundle initial){ActivationTrace.write(context,s,"country dynamic="+c.dynamic+" cached="+c.stored);Bundle q=QueryStore.start(initial,s);QueryStore.country(q,s,c,initial);Contract.call(context,"snapshotCache",q);}
+ void cacheSms(int s,SmsModel sms,Bundle initial){ActivationTrace.write(context,s,"sms="+SmsActivation.key(sms));Bundle q=QueryStore.start(initial,s);QueryStore.sms(q,s,sms,initial);Contract.call(context,"snapshotCache",q);}
+ private void sendCountry(int s,String id,String target,long epoch)throws Exception{check(epoch);Bundle q=new Bundle();q.putString("country",target);q.putString("identity",id);Rpc.request(context,"ims","country",s,q,epoch);check(epoch);}
+
+ void verifyRestore(int s,Bundle b)throws Exception{
+  String k=Contract.k(s,"");if(!b.getBoolean(k+"paused")||!b.getBoolean(k+"intent")||Contract.blocked(b,s)||b.getBoolean("override"))throw new IllegalStateException("自动恢复条件已改变");
+  int mode=b.getInt(k+"recovery");if(mode==Policy.SSID){String target=b.getString(k+"ssid","");if(target.isEmpty()||!target.equals(b.getString("ssid","")))throw new IllegalStateException("等待连接指定 Wi-Fi");}
+  else if(mode==Policy.PUBLIC_IP){PublicIp.Result result=PublicIp.query(context,b.getString(k+"ip",""),b.getString(k+"ip4Service",PublicIp.V4),b.getString(k+"ip6Service",PublicIp.V6));reportIp(s,result);if(!PublicIp.same(result.ip,b.getString(k+"ip",""))||result.network!=state().getLong("networkId"))throw new IllegalStateException("Wi-Fi 公网 IP 未匹配");}
+  else throw new IllegalStateException("等待手动恢复");
+ }
+ void reportIp(int s,PublicIp.Result r){Bundle b=new Bundle();b.putString(Contract.k(s,"lastIp"),r.ip);b.putLong(Contract.k(s,"ipTime"),System.currentTimeMillis());b.putLong(Contract.k(s,"ipNetwork"),r.network);Contract.call(context,"report",b);}
+ void cache(int s,NativeTools.Country country,SmsModel sms,Bundle sampled){Bundle cache=QueryStore.start(sampled,s);QueryStore.country(cache,s,country,sampled);QueryStore.sms(cache,s,sms,sampled);Contract.call(context,"snapshotCache",cache);}
+ void apply(boolean enable)throws Exception{
+  Bundle before=state();if(enable&&!before.getBoolean("wifiReconnectReady"))throw new IllegalStateException("请重启手机以加载 Wi-Fi 重连与保护豁免");
+  long epoch=before.getLong("epoch");radio(epoch);if(!enable){progress.show("双卡网络配置已应用");return;}
+  Bundle current=state();int mask=Contract.mask(current,"wfc")&Contract.mask(current,"intent");if(mask!=0)prepareBatch(mask,epoch,false);progress.show("配置已应用，请查询状态");
+ }
+ String query()throws Exception{QueryStore.query(context,this,progress);return "查询完成";}
+ static String summary(Bundle b){
+  StringBuilder t=new StringBuilder("查询时间：").append(java.text.DateFormat.getDateTimeInstance().format(new Date())).append("\n当前模式：").append(b.getBoolean("override")?"普通飞行模式":b.getBoolean("enabled")?"已应用双卡方案":"等待应用方案");
+  t.append("\n实际飞行模式：").append(b.containsKey("airplane")?b.getBoolean("airplane"):"未读取").append("；Wi-Fi 开关：").append(b.containsKey("wifiEnabled")?b.getBoolean("wifiEnabled"):"未读取");t.append("\nWi-Fi：").append(b.getBoolean("wifi")?b.getString("ssid","已连接"):"未连接").append("\n默认数据 subId：").append(b.getInt("defaultData",-1));
+  for(int s=0;s<2;s++){String k=Contract.k(s,"");t.append("\n\n卡 ").append(s+1).append(" · ").append(b.getString(k+"operator","等待电话服务")).append("\nsubId：").append(b.getInt(k+"subId",-1)).append("；SIM：").append(b.getInt(k+"simState",-1));
+   for(String key:new String[]{"cell","wfc","data","wfcUser","wfcAvailable","imsRegistered"})t.append("\n").append(key).append("：").append(b.containsKey(k+key)?b.getBoolean(k+key):"未读取");
+   t.append("\n无线电：").append(b.getInt(k+"radio",-1)).append("\n蜂窝服务：").append(b.getString(k+"wwan","未读取")).append("\nAndroid IMS 能力：").append(b.getString(k+"imsCapabilities","未读取")).append("\nSIM 国家码：").append(b.getString(k+"simCountry","未读取")).append("\n准备状态：").append(b.getString(k+"phase","等待操作")).append("\n保护：").append(b.getInt(k+"protection",2)).append("；恢复方式：").append(b.getInt(k+"recovery",0));
+  }return t.append("\n\n电话 Hook 构建：").append(b.getString("phoneBuild","未读取")).append("\nHook PID：电话 ").append(b.getInt("phonePid",-1)).append(" / IMS ").append(b.getInt("imsPid",-1)).append(" / 系统界面 ").append(b.getInt("uiPid",-1)).toString();
+ }
+}

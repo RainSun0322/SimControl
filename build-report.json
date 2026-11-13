@@ -1,0 +1,29 @@
+{
+  "apk": "C:\\Users\\RainSun\\.gemini\\antigravity\\scratch\\SimControl\\release\\SimControl-v1.0-test15-release.apk",
+  "sha256": "ee6f39dc02d5cb7542e67db18a895f51f269f555addd38b8b043347ecec8c0e1",
+  "native": {
+    "efs": "08772fcd1567657d07576a0a787721e98ba23781d019a4c072c5776e98c6b046",
+    "ram0": "d519328a843b07a9bac30fa209a37d9e6b6c40544efce0608543004a3cd4ad02",
+    "ram1": "25fa7a79644a07cd32ec3090139bd3a88b0b9860ad98492913b94f5713e3066a",
+    "sms-flags": "34ffcfbb02376a5bc91c6f5f5fac05be04cab6785969fd015711cbe5060bbde3"
+  },
+  "tests": {
+    "CountryPolicyTest": "PASS 35 policy/state checks\n",
+    "CountrySnapshotTest": "CountrySnapshotTest: 14 checks passed\n",
+    "IconPolicyTest": "IconPolicy: 128 dual-SIM permission/registration/airplane combinations passed\n",
+    "ImsServiceStatusTest": "PASS: 300 registration/capability combinations; missing, invalid, transport mismatch, restriction and observed handset voice/SMS separation\n",
+    "IntegrationPolicyTest": "PASS 195 integration policy checks: combinations, protection-off, restoration arbitration, SSID and IP parsing\n",
+    "NetworkCountryRepairTest": "PASS: 21 network country & call repair checks\n",
+    "NetworkSwitchStateTest": "PASS: network handovers, duplicate callbacks, reconnect and 1000 queued Wi-Fi/data races\n",
+    "ReportedProcessTest": "PASS: 100 interleaved query/notification/heartbeat cycles preserve operation token; real IMS/phone restarts invalidate; absent/invalid PID cannot replace known process\n",
+    "SmsActivationTest": "PASS: post-start explicit sync, three stable reads, bounded repair, uncertain write/cancellation stop, keep-plan no write, unknown-bit preservation\n",
+    "SmsModelTest": "PASS: defaults, exact commands, mask validation, unsigned 32-bit masks, final snapshot selection, partial failure, cleanup and slot checks\n",
+    "StatusModelTest": "PASS: typed LTE roaming/IWLAN exclusion, stale records, radio targets, airplane overrides, manual close, protection, missing and transitioning states\n",
+    "WifiReconnectPolicyTest": "PASS: 192 protection combinations; Wi-Fi-only exemption, both data sources, expiry, cancellation, process restart, normal loss and late old-network callback\n"
+  },
+  "native_test": "skipped (prebuilt native assets)",
+  "signature": "Verifies\nVerified using v1 scheme (JAR signing): false\nVerified using v2 scheme (APK Signature Scheme v2): false\nVerified using v3 scheme (APK Signature Scheme v3): true\nVerified using v3.1 scheme (APK Signature Scheme v3.1): false\nVerified using v4 scheme (APK Signature Scheme v4): false\nVerified for SourceStamp: false\nNumber of signers: 1\n",
+  "device_validation": "pending installation, hook reload and on-device registration verification",
+  "release_ready": false,
+  "activation_mode": "start_wfc_then_verify_country_and_ims_then_reconnect_wifi_once"
+}
