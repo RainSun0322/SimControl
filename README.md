@@ -2,6 +2,8 @@
 
 **SimControl**（包名：`io.github.wificalling.simcontrol`）是一个运行在 **Android 11 + LSPosed + Magisk Root** 环境下的双卡网络控制与高通基带/IMS 编排模块。它提供按卡槽独立控制蜂窝射频（Radio Power）与 Wi-Fi 通话（VoWiFi）、VoWiFi 受控激活与基带国家码/IMS 短信能力同步、移动数据与断网保护及自动恢复、**方案 A 网络国家码持久修正与历史通话记录归属地修复**，以及实时状态核验与诊断导出。
 
+> **多机型分支导航**：`main` 分支面向 **Redmi K20 Pro / Mi 9T Pro（`raphael` / Android 11）**；**小米 11（`venus` / HyperOS 2 / Android 14）** 的社区适配版本位于独立的 [`venus` 分支](https://github.com/RainSun0322/SimControl/tree/venus)（独立包名 `io.github.wificalling.simcontrol.venus`，当前为实验性适配，原生地区工具仅放行 `OS2.0.3.0.UKBMIXM` 固件并主要基于单卡验证），详见 [小米 11 安装与使用说明](https://github.com/RainSun0322/SimControl/blob/venus/venus/README.md) 与 [真机验证记录](https://github.com/RainSun0322/SimControl/blob/venus/venus/VERIFICATION.md)。
+
 ---
 
 ## 1. 适用环境与运行前置条件
