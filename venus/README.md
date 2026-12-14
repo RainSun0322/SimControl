@@ -2,6 +2,8 @@
 
 适用于 Xiaomi 11（venus）Android 14。实测系统为 HyperOS OS2.0.3.0.UKBMIXM。
 
+[下载正式版 APK 和 SHA-256 校验文件](https://github.com/jung233/SimControl/releases/latest) · [查看自动构建](https://github.com/jung233/SimControl/actions/workflows/venus.yml)
+
 ## 卡 1 · 单卡触发
 
 首次使用时，在 APatch 授权「双卡网络 · 小米 11」，在 Vector 启用模块并设置下方作用域。首页选择卡 1，开启 Wi-Fi 通话，确认 SIM 归属地区并应用。在系统开关与漫游偏好页将本地通话偏好设为「仅 Wi-Fi」，开启漫游 Wi-Fi 通话。
@@ -53,6 +55,21 @@ data、roaming 分别控制移动数据和漫游 Wi-Fi 通话，0 为关闭，1 
 adb shell su -c 'content call --uri content://io.github.wificalling.simcontrol.venus.config --method refreshStatus'
 adb shell dumpsys activity provider io.github.wificalling.simcontrol.venus/io.github.wificalling.simcontrol.ConfigProvider
 ```
+
+## 自动构建与发布
+
+推送到 `venus` 后，GitHub Actions 运行测试、编译 ARM64 工具和 APK，校验签名和对齐，并将 APK 与校验文件保存到 `venus-apk` 构建产物，保留 14 天。针对 `venus` 的拉取请求只运行测试和编译。
+
+发布时递增 `venus/AndroidManifest.xml` 中的 `versionCode`，将 `versionName` 设为 `X.Y-venus` 或 `X.Y.Z-venus`，推送到 `venus`。构建通过后，给该提交推送对应的 `venus-vX.Y` 或 `venus-vX.Y.Z` 标签。工作流会核对分支和版本，再创建 GitHub Release。
+
+例如，发布 3.4 使用以下命令。
+
+```sh
+git tag venus-v3.4
+git push fork refs/tags/venus-v3.4
+```
+
+签名使用仓库加密凭据 `VENUS_KEYSTORE_BASE64` 和 `VENUS_STORE_PASSWORD`，分别保存 Base64 编码的签名文件和口令。工作流按已安装版本的证书 SHA-256 指纹校验签名。
 
 ## Windows 构建
 

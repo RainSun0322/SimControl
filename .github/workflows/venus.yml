@@ -1,0 +1,110 @@
+name: Venus APK
+run-name: Venus APK · ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [venus]
+    tags: ['venus-v*']
+  pull_request:
+    branches: [venus]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check manifest and release tag
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import xml.etree.ElementTree as ET
+          print(ET.parse("venus/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
+          [[ "$version" =~ ^([0-9]+\.[0-9]+(\.[0-9]+)?)-venus$ ]]
+          version="${BASH_REMATCH[1]}"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "venus-v$version" ]] || { echo "::error::Expected venus-v$version"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/venus
+          fi
+          echo "APK=SimControl-venus-$version.apk" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+
+      - name: Prepare Android SDK and Zig
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;35.0.0'
+          fi
+          echo 'ziglang==0.13.0 --hash=sha256:3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b' > "$RUNNER_TEMP/zig.txt"
+          python3 -m pip install --target "$RUNNER_TEMP/zig" --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
+
+      - name: Run policy tests and compile ARM64 and Android sources
+        run: |
+          set -euo pipefail
+          python3 venus/test.py --jdk "$JAVA_HOME/bin"
+          python3 venus/build.py --jdk "$JAVA_HOME/bin" --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --sdk-jar "$ANDROID_HOME/platforms/android-34/android.jar" --zig "$RUNNER_TEMP/zig/ziglang/zig" \
+            --unsigned --output "$RUNNER_TEMP/unsigned.apk"
+
+      - name: Sign and verify the Venus APK
+        if: github.event_name == 'push'
+        env:
+          VENUS_KEYSTORE_BASE64: ${{ secrets.VENUS_KEYSTORE_BASE64 }}
+          VENUS_STORE_PASSWORD: ${{ secrets.VENUS_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/venus.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$VENUS_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset VENUS_KEYSTORE_BASE64
+          mkdir -p dist
+          cd dist
+          apksigner sign --ks "$key" --ks-pass env:VENUS_STORE_PASSWORD --v4-signing-enabled false \
+            --out "$APK" "$RUNNER_TEMP/unsigned.apk"
+          unset VENUS_STORE_PASSWORD
+          apksigner verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/certificate.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 016670d9df98f8a98a0cbd96fa95daef50fca2593bfb2a41e4b7d0170a7c51a1' "$RUNNER_TEMP/certificate.txt"
+          zipalign -c 4 "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: venus-apk
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: venus-apk
+          path: dist
+      - name: Verify checksums and publish GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#venus-v}"
+          apk="SimControl-venus-$version.apk"
+          sha256sum --check "$apk.sha256"
+          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" --verify-tag \
+            --repo "$GITHUB_REPOSITORY" --title "SimControl 小米 11 · $version" \
+            --notes "适用于小米 11（venus），Android 14。下载 APK 安装，使用同名 .sha256 文件校验。[安装与使用说明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/venus/README.md)"
