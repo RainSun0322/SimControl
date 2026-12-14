@@ -91,7 +91,7 @@ public final class ConfigProvider extends ContentProvider {
     private void changed(){getContext().getContentResolver().notifyChange(Contract.CHANGED,null);}
     private void commit(SharedPreferences.Editor e){if(!e.commit())throw new IllegalStateException("配置保存失败");}
     private void wake(){long id=Binder.clearCallingIdentity();try{getContext().startForegroundService(new Intent(getContext(),CoordinatorService.class).setAction("reconcile"));}catch(Exception e){state.putString("serviceError",e.toString());}finally{Binder.restoreCallingIdentity(id);}}
-    private void cancel(){state.remove("wifiReconnectUntil");state.remove("dnsTicket");state.remove("dnsUntil");state.remove("dnsReconnectToken");state.remove("dnsReconnectEpoch");state.remove("dnsGraceUntil");epoch++;phone.removeIf(b->!b.getBoolean("closing",false));ims.clear();state.putString("progress","操作已取消");}
+    private void cancel(){state.remove("wifiReconnectUntil");state.remove("dnsUntil");epoch++;phone.removeIf(b->!b.getBoolean("closing",false));ims.clear();state.putString("progress","操作已取消");}
     private static final List<String> CONFIRMED=Arrays.asList("fixCountry","country","acceptedCountry","overwrite","master","home","roaming","keepSms","acceptedSms","confirmedIdentity");
     private void clearPending(SharedPreferences.Editor e,int s){String k=Contract.k(s,"");e.remove(k+"pendingIntent");for(String field:CONFIRMED)e.remove(k+"pending."+field);}
     private void clearIntent(SharedPreferences.Editor e,int s){e.putBoolean(Contract.k(s,"intent"),false).putBoolean(Contract.k(s,"paused"),false);clearPending(e,s);}
@@ -104,23 +104,10 @@ public final class ConfigProvider extends ContentProvider {
                 &&current.getBoolean("airplane")&&current.getInt("s0.radio",-1)==0
                 &&current.getInt("s1.subId",-1)<0;
             if(active)reply.putString("iso",CountryPolicy.normalizeLower(current.getString("s0.simCountry")));
-            long dnsUntil=state.getLong("dnsUntil",0),now=SystemClock.elapsedRealtime();
-            boolean reconnectDns=Contract.reconnecting(current)
-                &&dnsUntil==current.getLong("wifiReconnectUntil",-1)
-                &&state.getLong("dnsReconnectToken",-1)==current.getLong("wifiReconnectToken",-2);
-            boolean graceDns=state.getLong("dnsGraceUntil",-1)==dnsUntil
-                &&state.getLong("dnsReconnectToken",-1)==state.getLong("wifiReconnectToken",-2)
-                &&state.getLong("dnsReconnectEpoch",-1)==epoch;
-            reply.putBoolean("dns",active&&state.getLong("dnsTicket",-1)==epoch
-                &&now<dnsUntil&&(reconnectDns||graceDns));
+            reply.putBoolean("dns",active&&state.getLong("wifiReconnectEpoch",-1)==epoch
+                &&state.getInt("wifiReconnectPid",-1)==current.getInt("phonePid",-2)
+                &&SystemClock.elapsedRealtime()<state.getLong("dnsUntil",0));
             return reply;
-        }
-        if(Contract.VENUS&&"beginVenusRelay".equals(method)){
-            own();
-            if(raw==null||raw.getLong("ticket",-1)!=epoch)throw new IllegalStateException("操作已取消");
-            state.putLong("dnsTicket",epoch);
-            state.remove("dnsUntil");state.remove("dnsReconnectToken");state.remove("dnsReconnectEpoch");state.remove("dnsGraceUntil");
-            return new Bundle();
         }
         if(Contract.VENUS&&(self()||Binder.getCallingUid()==0)&&
                 Arrays.asList("retryWifiOnly","syncVenusSim","syncVenusSimDns","restoreVenus").contains(method)){
@@ -266,10 +253,24 @@ public final class ConfigProvider extends ContentProvider {
             phoneOnly();Bundle current=snapshot();int slot=b.getInt("slot",-1);long ticket=b.getLong("expectedEpoch",-1);
             if(slot<0||slot>1||ticket!=epoch||!current.getBoolean("enabled")||current.getBoolean("override")||!current.getBoolean("wifi")||Contract.reconnecting(current)||!Contract.bound(current,slot)||!current.getBoolean(Contract.k(slot,"intent"))||!current.getBoolean(Contract.k(slot,"wfc"))||!b.getString("identity","").equals(current.getString(Contract.k(slot,"identity"),"")))throw new IllegalStateException("Wi-Fi 重连条件已变化");
             for(int slotIndex=0;slotIndex<2;slotIndex++)if(current.getBoolean(Contract.k(slotIndex,"wfcUser"))&&Contract.blocked(current,slotIndex))throw new IllegalStateException("保护条件已触发");
-            long now=SystemClock.elapsedRealtime(),until=now+WifiReconnectPolicy.MAX_MS,token=b.getLong("token");state.putLong("wifiReconnectStart",now);state.putLong("wifiReconnectUntil",until);state.putLong("wifiReconnectEpoch",epoch);state.putInt("wifiReconnectPid",current.getInt("phonePid",-1));state.putLong("wifiReconnectToken",token);if(state.getLong("dnsTicket",-1)==epoch){state.putLong("dnsUntil",until);state.putLong("dnsReconnectToken",token);state.putLong("dnsReconnectEpoch",epoch);state.remove("dnsGraceUntil");}changed();return snapshot();
+            long now=SystemClock.elapsedRealtime(),until=now+WifiReconnectPolicy.MAX_MS;
+            state.putLong("wifiReconnectStart",now);state.putLong("wifiReconnectUntil",until);
+            state.putLong("wifiReconnectEpoch",epoch);state.putInt("wifiReconnectPid",current.getInt("phonePid",-1));
+            state.putLong("wifiReconnectToken",b.getLong("token"));
+            if(Contract.VENUS&&slot==0&&b.getBoolean("temporaryDns"))state.putLong("dnsUntil",until);
+            else state.remove("dnsUntil");
+            changed();return snapshot();
         }
         if(method.equals("wifiReconnectEnd")){
-            phoneOnly();if(state.getLong("wifiReconnectToken",-1)==b.getLong("token",-2)){state.remove("wifiReconnectUntil");if(state.getLong("dnsTicket",-1)==state.getLong("wifiReconnectEpoch",-2)&&state.getLong("dnsReconnectToken",-1)==b.getLong("token",-2)){long dnsUntil=SystemClock.elapsedRealtime()+DNS_RECONNECT_GRACE_MS;state.putLong("dnsUntil",dnsUntil);state.putLong("dnsGraceUntil",dnsUntil);}else{state.remove("dnsTicket");state.remove("dnsUntil");state.remove("dnsReconnectToken");state.remove("dnsReconnectEpoch");state.remove("dnsGraceUntil");}changed();}return snapshot();
+            phoneOnly();
+            if(state.getLong("wifiReconnectToken",-1)==b.getLong("token",-2)){
+                long now=SystemClock.elapsedRealtime();
+                if(b.getBoolean("connected")&&state.containsKey("wifiReconnectUntil")&&now<state.getLong("dnsUntil",0))
+                    state.putLong("dnsUntil",now+DNS_RECONNECT_GRACE_MS);
+                else state.remove("dnsUntil");
+                state.remove("wifiReconnectUntil");changed();
+            }
+            return snapshot();
         }
         if(method.equals("preparationFailed")){
             own();int slot=b.getInt("slot",-1);if(slot<0||slot>1)throw new IllegalArgumentException("slot");String k=Contract.k(slot,"");

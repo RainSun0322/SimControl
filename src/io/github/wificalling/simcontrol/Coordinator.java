@@ -14,6 +14,13 @@ final class Coordinator {
  Bundle state(){return Contract.call(context,"snapshot",null);}
  void phase(int s,String text){ActivationTrace.write(context,s,"phase="+text);Bundle b=new Bundle();b.putString(Contract.k(s,"phase"),text);Contract.call(context,"report",b);progress.show("卡 "+(s+1)+"："+text);}
  private boolean syncSim,experiment,temporaryDns;
+ private int awaitingRegistration;
+ String completionMessage(){
+  int pending=awaitingRegistration;
+  awaitingRegistration=0;
+  if(pending==0)return "操作完成";
+  return (pending==3?"双卡":"卡 "+(pending==1?1:2))+"蜂窝已关闭 · 等待运营商注册 Wi-Fi 通话";
+ }
  void venusAttempt(long epoch,boolean force,boolean dns)throws Exception{
   experiment=true;syncSim=force;temporaryDns=dns;
   try{prepare(0,epoch,false);}
@@ -121,10 +128,7 @@ final class Coordinator {
     if(!targets[slot].equals(country.valid()))throw new IllegalStateException("重连前国家码已变化");requireSms(slot,sms,sampled);
    }
    int owner=(mask&1)!=0?0:1;Bundle request=new Bundle();request.putString("identity",sampled.getString(Contract.k(owner,"identity"),""));
-   if(temporaryDns){
-    Bundle lease=new Bundle();lease.putLong("ticket",epoch);
-    Contract.call(context,"beginVenusRelay",lease);
-   }
+   request.putBoolean("temporaryDns",temporaryDns);
    phase(owner,Contract.VENUS?"同卡蜂窝已关闭，正在重连当前 Wi-Fi…":"配置已核验，正在重连当前 Wi-Fi…");Rpc.request(context,"phone","wifiReconnect",owner,request,epoch);
    if(experiment)checkCountry(epoch,sampled,"after-wifi");
    if(temporaryDns){
@@ -170,6 +174,7 @@ final class Coordinator {
      checkSession(slot,epoch,sampled);
      QueryStore.query(context,this,progress);
      checkSession(slot,epoch,sampled);
+     awaitingRegistration|=1<<slot;
      phase(slot,"蜂窝已关闭 · 等待运营商注册 Wi-Fi 通话");
      continue;
     }

@@ -193,6 +193,7 @@ final class PhoneRuntime {
       &&initial.getInt("s0.radio",-1)==0&&initial.getInt("s1.subId",-1)<0;
   java.lang.reflect.Method connect=WifiManager.class.getDeclaredMethod("connect",int.class,Class.forName("android.net.wifi.WifiManager$ActionListener"));connect.setAccessible(true);
   final long[] leaseUntil={0};Bundle lease=new Bundle();lease.putInt("slot",slot);lease.putLong("expectedEpoch",cmd.getLong("epoch"));lease.putString("identity",cmd.getString("identity",""));lease.putLong("token",cmd.getLong("nonce"));
+  lease.putBoolean("temporaryDns",cycle&&cmd.getBoolean("temporaryDns"));
   try{
    synchronized(dataLock){checkReconnect(cmd,slot,hal,imsPid);config=Contract.call(context,"wifiReconnectBegin",lease);leaseUntil[0]=config.getLong("wifiReconnectUntil");}
    long end=SystemClock.elapsedRealtime()+6000;boolean disconnected=false;
@@ -228,6 +229,7 @@ final class PhoneRuntime {
     if(b.getLong("networkId")!=oldNetwork){connected=true;break;}
    }Thread.sleep(250);}
    if(!connected)throw new IllegalStateException("Wi-Fi 重连超时");
+   lease.putBoolean("connected",true);
    log("Wi-Fi reconnect completed; normal protection resumed");
   }finally{try{config=Contract.call(context,"wifiReconnectEnd",lease);}finally{monitor.execute(PhoneRuntime::tick);}}
  }

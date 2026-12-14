@@ -105,7 +105,25 @@ public final class MainActivity extends Activity {
  void updateMessage(){if(notice!=null){notice.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);notice.setText(message.length()>180?message.substring(0,180)+"…":message);}}
  void quickSettings(){startActivity(new android.content.Intent().setClassName(this,Contract.PACKAGE+".MainActivity"));}
  void query(){tab=2;render();job(()->coordinator.query(),null);}
- void job(Job task,Runnable after){if(working||!Coordinator.busy.compareAndSet(false,true)){Toast.makeText(this,"操作进行中",0).show();return;}working=true;boolean queued=false;try{message="正在处理…";render();Coordinator.WORK.execute(()->{String error=null;try{task.run();}catch(Exception e){error=e.getMessage()==null?e.toString():e.getMessage();}finally{Coordinator.busy.set(false);}final String result=error;runOnUiThread(()->{working=false;if(isFinishing())return;message=result==null?"操作完成":result;render();if(result==null&&after!=null)after.run();});});queued=true;}catch(RuntimeException failure){working=false;message=failure.getMessage()==null?failure.toString():failure.getMessage();try{render();}catch(RuntimeException ignored){}}finally{if(!queued)Coordinator.busy.set(false);}}
+ void job(Job task,Runnable after){
+  if(working||!Coordinator.busy.compareAndSet(false,true)){toast("操作进行中");return;}
+  working=true;boolean queued=false;
+  try{
+   message="正在处理…";render();
+   Coordinator.WORK.execute(()->{
+    String error=null;
+    try{task.run();}catch(Exception e){error=e.getMessage()==null?e.toString():e.getMessage();}
+    finally{Coordinator.busy.set(false);}
+    final String result=error,completion=coordinator.completionMessage();
+    runOnUiThread(()->{
+     working=false;if(isFinishing())return;
+     message=result==null?completion:result;render();
+     if(result==null&&after!=null)after.run();
+    });
+   });
+   queued=true;
+  }finally{if(!queued){working=false;Coordinator.busy.set(false);}}
+ }
  LinearLayout sheet(String title){dismiss();Dialog d=new Dialog(this);LinearLayout outer=column();outer.setPadding(dp(22),dp(14),dp(22),dp(18));outer.setBackground(shape(cardColor,24));LinearLayout header=row();TextView t=new TextView(this);t.setText(title);t.setTextColor(ink);t.setTextSize(20);t.setTypeface(null,Typeface.BOLD);header.addView(t,new LinearLayout.LayoutParams(0,-2,1));Button close=new Button(this);close.setText("关闭");close.setTextColor(accent);close.setBackground(shape(soft,12));header.addView(close,new LinearLayout.LayoutParams(dp(70),dp(48)));close.setOnClickListener(v->dismiss());outer.addView(header);ScrollView sc=new ScrollView(this);LinearLayout content=column();content.setPadding(0,dp(12),0,0);sc.addView(content);outer.addView(sc,new LinearLayout.LayoutParams(-1,-2));d.setContentView(outer);d.setOnDismissListener(v->{if(activeDialog==d)activeDialog=null;});d.show();Window w=d.getWindow();w.setBackgroundDrawableResource(android.R.color.transparent);w.setGravity(Gravity.BOTTOM);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);w.setLayout(-1,Math.min(dp(650),getResources().getDisplayMetrics().heightPixels-dp(85)));activeDialog=d;return content;}
  void dismiss(){if(activeDialog!=null){activeDialog.dismiss();activeDialog=null;}}
  void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
