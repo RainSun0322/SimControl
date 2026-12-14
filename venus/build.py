@@ -43,3 +43,14 @@ with tempfile.TemporaryDirectory(dir='.') as work:
     run(*signer, 'sign', '--ks', args.ks, '--ks-pass', 'pass:android', '--out', args.output, aligned)
     run(*signer, 'verify', '--verbose', args.output)
     run(bt/'zipalign.exe', '-c', '4', args.output)
+    with zipfile.ZipFile(args.output) as apk:
+        helper = apk.read('assets/native/venus-country')
+        if helper != (root/'venus-country').read_bytes():
+            raise RuntimeError('Native tool does not match the build input')
+        for name in apk.namelist():
+            if name.endswith('.dex') or name == 'assets/native/venus-country':
+                payload = apk.read(name).lower()
+                if any(key in payload for key in (b'/data/adb/modules/vowifix', b'/data/adb/vowifix',
+                                                  b'io.iniwex.vowifix', b'vowifix-efs')):
+                    raise RuntimeError(f'External VoWiFiX runtime dependency in {name}')
+        print('Verified bundled diagnostics and runtime paths')

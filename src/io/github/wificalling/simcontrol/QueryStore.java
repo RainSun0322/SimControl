@@ -25,7 +25,7 @@ final class QueryStore {
    if(Contract.VENUS){
     progress.show("正在读取卡 "+(s+1)+" · IMS 持久国家码");
     Bundle sample=start(initial,s);
-    try{sample.putString(k+"nasState",NativeTools.servingNetwork(s));}
+    try{sample.putString(k+"nasState",NativeTools.servingNetwork(context,s));}
     catch(Exception e){sample.putString(k+"nasState","等待基带回报");}
     try{
      sample.putString(k+"efsSnapshot",NativeTools.efs(context,s));

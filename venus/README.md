@@ -1,10 +1,10 @@
-# SimControl 小米 11 版 3.3
+# SimControl 小米 11 版 3.4
 
 适用于 Xiaomi 11（venus）Android 14。实测系统为 HyperOS OS2.0.3.0.UKBMIXM。
 
 ## 卡 1 · 单卡触发
 
-实测环境为 APatch、Vector 和 VoWiFiX。首次使用时，在 APatch 授权「双卡网络 · 小米 11」。首页选择卡 1，开启 Wi-Fi 通话，确认 SIM 归属地区并应用。在系统开关与漫游偏好页将本地通话偏好设为「仅 Wi-Fi」，开启漫游 Wi-Fi 通话。
+首次使用时，在 APatch 授权「双卡网络 · 小米 11」，在 Vector 启用模块并设置下方作用域。首页选择卡 1，开启 Wi-Fi 通话，确认 SIM 归属地区并应用。在系统开关与漫游偏好页将本地通话偏好设为「仅 Wi-Fi」，开启漫游 Wi-Fi 通话。
 
 点底部「VoWiFi」，选择「卡 1」下的「跟随 SIM 并重试」。热点缺少 DNS 时选「跟随 SIM 并补全 DNS」。操作会短暂断开 Wi-Fi，重连后显示注册结果。等到「VoWiFi 已注册，连续三次确认 IWLAN」即完成。
 
@@ -17,7 +17,7 @@
 | 使用当前地区重试 | 保留持久地区并触发 Wi-Fi 通话 |
 | 恢复地区 | 恢复手机首次备份记录的卡 1 持久地区 |
 
-状态页分别显示通话开关、运营商注册、IMS 国家码回应和 EFS 持久值。基带驻网查询使用已安装的 VoWiFiX。地区备份保存在手机的 `/data/adb/simcontrol-venus/sip0-OS2.0.3.0.UKBMIXM.bin`。
+状态页分别显示通话开关、运营商注册、IMS 国家码回应和 EFS 持久值。APK 内置双卡基带驻网查询、双卡地区读取、卡 1 地区同步与恢复工具。地区备份保存在手机的 `/data/adb/simcontrol-venus/sip0-OS2.0.3.0.UKBMIXM.bin`。
 
 所有在用卡均选择关闭蜂窝且有卡使用 Wi-Fi 通话时，系统进入飞行模式并保留 Wi-Fi。另一张允许蜂窝的卡上线后，自动退出该模式。状态页的「蜂窝搜索 → 查看详情」显示基带驻网结果。
 
@@ -28,7 +28,7 @@
 在已授权 Root 的 ADB 终端执行以下命令，随后重新启动手机加载模块。
 
 ```powershell
-adb push SimControl-venus-3.3.apk /data/local/tmp/SimControl-venus.apk
+adb push SimControl-venus-3.4.apk /data/local/tmp/SimControl-venus.apk
 adb shell su -c 'pm install -r --force-queryable /data/local/tmp/SimControl-venus.apk'
 adb shell su -c '/data/adb/lspd/cli modules enable io.github.wificalling.simcontrol.venus'
 adb shell su -c '/data/adb/lspd/cli scope add io.github.wificalling.simcontrol.venus com.android.phone/0 com.android.systemui/0 org.codeaurora.ims/0 com.qualcomm.qti.cne/0'
@@ -60,7 +60,7 @@ adb shell dumpsys activity provider io.github.wificalling.simcontrol.venus/io.gi
 
 ```powershell
 python venus/test.py --jdk "JDK目录/bin"
-python venus/build.py --jdk "JDK目录/bin" --build-tools "SDK目录/build-tools/35.0.0" --sdk-jar "SDK目录/platforms/android-34/android.jar" --ks "调试签名.jks" --output SimControl-venus-3.3.apk
+python venus/build.py --jdk "JDK目录/bin" --build-tools "SDK目录/build-tools/35.0.0" --sdk-jar "SDK目录/platforms/android-34/android.jar" --ks "调试签名.jks" --output SimControl-venus-3.4.apk
 ```
 
 小米 11 版基于 [SimControl](https://github.com/RainSun0322/SimControl/tree/e1ebc755405462cce1eb1772f8cb37884b84610f)。地区工具使用 [VoWiFiX 的 DIAG 通信代码](https://github.com/iniwex5/VoWiFiX/blob/990ba9b046b472ac7941d4a87262ccf15dc20df9/efs-tool/vowifix_efs.c)，源码和 GPLv3 许可位于 `venus/native`。

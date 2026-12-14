@@ -13,7 +13,7 @@ import java.lang.reflect.Member;
 import de.robv.android.xposed.*;
 
 final class PhoneRuntime {
- static final String BUILD=Contract.VENUS?"venus-android14-v3.3":"2026-11-13-sim13";
+ static final String BUILD=Contract.VENUS?"venus-android14-v3.4":"2026-11-13-sim13";
  private static int modemRadio(int slot){
   if(subscriptionId(slot)<0)return -1;
   Object ph=phone(slot);

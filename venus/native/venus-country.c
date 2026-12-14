@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 
 static const char sip[] = "/nv/item_files/ims/ims_sip_config";
+static const char sip_second[] = "/nv/item_files/ims/ims_sip_config_Subscription01";
 static const char dir[] = "/data/adb/simcontrol-venus";
 enum { SIZE = 1024, ISO = 0x3e };
 
@@ -36,13 +37,17 @@ static int supported(const char *target) {
     return waitpid(p,&status,0)==p && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
-static int snapshot(diag_ctx_t *c, uint8_t *out) {
+static int snapshot_file(diag_ctx_t *c, const char *path, uint8_t *out) {
     uint8_t *buf = NULL;
     size_t n = 0;
-    int ok = !efs_read_all_mem(c,sip,&buf,&n) && n == SIZE;
+    int ok = !efs_read_all_mem(c,path,&buf,&n) && n == SIZE;
     if (ok) memcpy(out,buf,SIZE);
     free(buf);
     return ok;
+}
+
+static int snapshot(diag_ctx_t *c, uint8_t *out) {
+    return snapshot_file(c,sip,out);
 }
 
 static int backup(const uint8_t *data, int create, uint8_t *saved) {
@@ -119,19 +124,32 @@ static int operate(diag_ctx_t *c, int action, const char *target) {
 
 int main(int argc,char **argv) {
     if (argc<2 || geteuid()) return 2;
+    if (argc==2 && (!strcmp(argv[1],"nas0") || !strcmp(argv[1],"nas1"))) {
+        set_cmd_timeout_sec(5);
+        return qmi_query_cell_status(argv[1][3]=='0'?REFRESH_SLOT_0:REFRESH_SLOT_1)==0 ? 0 : 6;
+    }
     int action = !strcmp(argv[1],"read") ? 0 : !strcmp(argv[1],"sync") ? 1 :
-                 !strcmp(argv[1],"restore") ? 2 : -1;
+                 !strcmp(argv[1],"restore") ? 2 : !strcmp(argv[1],"read1") ? 3 : -1;
     if (action<0 || argc!=(action==1?3:2)) return 2;
     const char *target=action==1?argv[2]:NULL;
     if(target && (strlen(target)!=2 || !iso_pair((const uint8_t *)target)))return 2;
     if (!supported(target)) return 3;
     signal(SIGPIPE,SIG_IGN);
-    int busy=0, lock=acquire_diag_lock(DEFAULT_LOCK_PATH,3000,&busy);
+    umask(077);
+    if (mkdir(dir,0700) && errno!=EEXIST) return 4;
+    struct stat st;
+    if (lstat(dir,&st) || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode&077)) return 4;
+    int busy=0, lock=acquire_diag_lock("/data/adb/simcontrol-venus/diag.lock",3000,&busy);
     if (lock<0) return 4;
     set_cmd_timeout_sec(12);
     diag_ctx_t c;
     if (diag_open(&c,DIAG_BACKEND_DIAG_ROUTER,DIAG_MODE_AUTO)) return 5;
-    int result=operate(&c,action,target);
+    int result;
+    if(action==3) {
+        uint8_t buf[SIZE];
+        result=snapshot_file(&c,sip_second,buf) && field_valid(buf+ISO) ? 0 : 10;
+        if(!result)printf("country=%.2s changed=0\n",display(buf+ISO));
+    } else result=operate(&c,action,target);
     diag_close(&c);
     close(lock);
     if (result) fprintf(stderr,"country_error=%d\n",result);

@@ -43,55 +43,42 @@ final class NativeTools {
         String d=raw.contains("DYNAMIC_COUNTRY_NULL")?"动态对象尚未建立":CountrySnapshot.field(raw,"dynamic_country_string",8);
         return new Country(d,CountrySnapshot.field(raw,"stored_country_string",16),display,true);
     }
-    static String servingNetwork(int slot)throws Exception{
+    static String servingNetwork(Context c,int slot)throws Exception{
         if(slot<0||slot>1)throw new IllegalArgumentException("slot");
-        synchronized(LOCK){
-            Output r=shell("/data/adb/modules/vowifix/system/bin/vowifix-efs --timeout 5 cell-status slot"+slot+"\n");
-            if(r.code!=0)return "基带查询失败";
-            java.util.regex.Matcher m=java.util.regex.Pattern.compile("CELL_NAS sub="+slot+" .*?bind=(\\S+).*?reg_state=(\\d+)\\(([^)]+)\\)").matcher(r.text);
-            if(!m.find())return "等待基带回报";
-            if(!m.group(1).startsWith("OK"))return "卡槽绑定待确认 · "+m.group(3);
-            return "0".equals(m.group(2))?"已脱网":m.group(3);
-        }
+        Output r=venusTool(c,"nas"+slot);
+        if(r.code!=0)return "基带查询失败";
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("CELL_NAS sub="+slot+" .*?bind=(\\S+).*?reg_state=(\\d+)\\(([^)]+)\\)").matcher(r.text);
+        if(!m.find())return "等待基带回报";
+        if(!m.group(1).startsWith("OK"))return "卡槽绑定待确认 · "+m.group(3);
+        return "0".equals(m.group(2))?"已脱网":m.group(3);
     }
-    static String venusCountry(Context c,String op)throws Exception{
-        boolean sync=!CountryPolicy.normalize(op).isEmpty()&&op.matches("[A-Z]{2}");
-        if(!Contract.VENUS||!sync&&!Arrays.asList("read","restore").contains(op))throw new IllegalArgumentException();
+    private static Output venusTool(Context c,String op)throws Exception{
+        boolean sync=op.matches("[A-Z]{2}")&&!CountryPolicy.normalize(op).isEmpty();
+        if(!Contract.VENUS||!sync&&!Arrays.asList("read","read1","restore","nas0","nas1").contains(op))throw new IllegalArgumentException();
         String args=sync?"sync "+op:op;
         synchronized(LOCK){
             File f=File.createTempFile("venus-country", ".bin",c.createDeviceProtectedStorageContext().getCacheDir());
             try{
                 copy(c,"native/venus-country",f);
-                Output r=shell("set -e\numask 077\nd=$(mktemp -d /dev/simcontrol.XXXXXX)\n"+
+                return shell("set -e\numask 077\nd=$(mktemp -d /dev/simcontrol.XXXXXX)\n"+
                     "trap 'rm -f \"$d/tool\"; rmdir \"$d\"' EXIT\n"+
                     "cp "+quote(f.getAbsolutePath())+" \"$d/tool\"\nchmod 700 \"$d/tool\"\n\"$d/tool\" "+args+"\n");
-                String result=r.text.trim();
-                if(r.code!=0||!result.matches("country=([A-Z]{2}|--) changed=(0|1 verified=1024)"))
-                    throw new IOException("卡 1 地区校验失败，代码 "+r.code);
-                ActivationTrace.write(c,0,op+" "+result);
-                return result.substring(8,10);
             }finally{f.delete();}
         }
     }
+    static String venusCountry(Context c,String op)throws Exception{
+        int slot="read1".equals(op)?1:0;
+        Output r=venusTool(c,op);
+        String result=r.text.trim();
+        if(r.code!=0||!result.matches("country=([A-Z]{2}|--) changed=(0|1 verified=1024)"))
+            throw new IOException("卡 "+(slot+1)+" 地区校验失败，代码 "+r.code);
+        ActivationTrace.write(c,slot,op+" "+result);
+        return result.substring(8,10);
+    }
     static String efs(Context c,int slot)throws Exception{
         if(!Contract.VENUS)return CountrySnapshot.efs(run(c,"efs",new String[]{"--read","--request-timeout","5"}).text,slot);
-        if(slot==0)try{return venusCountry(c,"read");}catch(IOException otherFirmware){/* 通用读取见下方 */}
         if(slot<0||slot>1)throw new IllegalArgumentException("slot");
-        String path="/nv/item_files/ims/ims_sip_config"+(slot==1?"_Subscription01":"");
-        synchronized(LOCK){
-            Output r=shell("set -e\numask 077\n"+
-                "tool=/data/adb/modules/vowifix/system/bin/vowifix-efs\n"+
-                "test -x \"$tool\" || exit 20\n"+
-                "d=$(mktemp -d /dev/simcontrol.XXXXXX)\n"+
-                "trap 'rm -f \"$d/sip\"; rmdir \"$d\"' EXIT\n"+
-                "\"$tool\" --backend=diag-router --timeout 5 read "+path+" \"$d/sip\" >/dev/null\n"+
-                "test \"$(stat -c %s \"$d/sip\")\" = 1024 || exit 21\n"+
-                "od -An -tx1 -j62 -N10 \"$d/sip\"\n");
-            if(r.code!=0)throw new IOException(r.code==20?"请检查 VoWiFiX 读取服务":"EFS 查询失败："+r.code);
-            String hex=r.text.replaceAll("\\s+","");
-            if(hex.length()!=20)throw new IOException("EFS 国家字段长度异常");
-            return CountrySnapshot.country(CountrySnapshot.hex(hex),0,10);
-        }
+        return venusCountry(c,slot==0?"read":"read1");
     }
     static SmsModel sms(Context c,int slot)throws Exception{return SmsModel.parse(run(c,"sms-flags",new String[]{"read",Integer.toString(slot+1)}).text,slot+1,false);}
     static String smsKey(SmsModel s){return s.present?s.master+":"+s.cached+":"+s.home+":"+s.roaming:"absent";}

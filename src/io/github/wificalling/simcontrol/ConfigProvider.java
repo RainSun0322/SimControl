@@ -97,12 +97,14 @@ public final class ConfigProvider extends ContentProvider {
     @Override public synchronized Bundle call(String method,String arg,Bundle raw){
         if(Contract.VENUS&&"venusRelay".equals(method)&&uid("com.qualcomm.qti.cne")){
             Bundle current=snapshot(),reply=new Bundle();
-            reply.putBoolean("dns",state.getLong("dnsTicket",-1)==epoch
-                &&SystemClock.elapsedRealtime()<state.getLong("dnsUntil",0)
+            boolean active=StatusViewModel.live(current)&&current.getInt("s0.subId",-1)>=0
                 &&current.getBoolean("enabled")&&!current.getBoolean("override")&&Contract.bound(current,0)
                 &&current.getBoolean("s0.intent")&&current.getBoolean("s0.wfc")
                 &&current.getBoolean("airplane")&&current.getInt("s0.radio",-1)==0
-                &&current.getInt("s1.subId",-1)<0);
+                &&current.getInt("s1.subId",-1)<0;
+            if(active)reply.putString("iso",CountryPolicy.normalizeLower(current.getString("s0.simCountry")));
+            reply.putBoolean("dns",active&&state.getLong("dnsTicket",-1)==epoch
+                &&SystemClock.elapsedRealtime()<state.getLong("dnsUntil",0));
             return reply;
         }
         if(Contract.VENUS&&"beginVenusRelay".equals(method)){

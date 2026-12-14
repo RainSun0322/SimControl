@@ -72,7 +72,7 @@ final class Coordinator {
      checkSession(slot,epoch,sampled);
      if(state().getInt(k+"radio",-1)!=0)throw new IllegalStateException("等待本卡蜂窝关闭超时");
      if(experiment){
-      if(!"已脱网".equals(NativeTools.servingNetwork(0)))throw new IllegalStateException("等待基带确认脱网");
+      if(!"已脱网".equals(NativeTools.servingNetwork(context,0)))throw new IllegalStateException("等待基带确认脱网");
       if(state().getBoolean("s0.wfcUser")){wfc(0,false,epoch);Thread.sleep(1500);}
       checkCountry(epoch,sampled,"before-wfc");
      }
@@ -144,7 +144,7 @@ final class Coordinator {
      }Thread.sleep(500);
     }
     if(experiment&&ready){
-     String nas=NativeTools.servingNetwork(0);
+     String nas=NativeTools.servingNetwork(context,0);
      ActivationTrace.write(context,0,"IWLAN NAS="+nas+" radio="+state().getInt("s0.radio",-1));
      if(!"已脱网".equals(nas))throw new IllegalStateException("基带驻网核验结果为 "+nas);
     }
