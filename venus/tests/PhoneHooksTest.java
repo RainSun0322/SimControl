@@ -11,6 +11,11 @@ public class PhoneHooksTest {
     }
 
     public static void main(String[] args) throws Exception {
+        assert RecoveryState.settled(false, true, false, true);
+        assert RecoveryState.settled(true, true, false, false);
+        assert !RecoveryState.settled(false, true, true, true);
+        assert !RecoveryState.settled(false, false, false, true);
+        assert !RecoveryState.settled(false, true, false, false);
         PhoneCallScope scope = new PhoneCallScope();
         assert !scope.active();
         try (PhoneCallScope.Token outer = scope.enter()) {

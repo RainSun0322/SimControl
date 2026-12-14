@@ -334,7 +334,16 @@ public final class ConfigProvider extends ContentProvider {
         }
         if(method.equals("result")){own();return replies.getOrDefault(Long.toString(b.getLong("nonce")),Bundle.EMPTY);}
         if(method.equals("recovered")){own();int s=b.getInt("slot");commit(prefs.edit().putBoolean(Contract.k(s,"paused"),false));changed();return snapshot();}
-        if(method.equals("wake")){phoneOnly();wake();return Bundle.EMPTY;}
+        if(method.equals("wake")){
+            phoneOnly();
+            if(Contract.VENUS){
+                if(Coordinator.busy.get())return Bundle.EMPTY;
+                Bundle current=snapshot();
+                if(!CoordinatorService.needsRecovery(current,0,false)
+                        &&!CoordinatorService.needsRecovery(current,1,false))return Bundle.EMPTY;
+            }
+            wake();return Bundle.EMPTY;
+        }
         if(method.equals("migrate")){own();if(!prefs.getBoolean("migrated",false)){SharedPreferences.Editor e=prefs.edit().putBoolean("migrated",true).putBoolean("enabled",b.getBoolean("enabled",false));for(String k:b.keySet())if(k.matches("s[01]\\.(cell|wfc|protection|sources)"))put(e,k,b.get(k));commit(e);changed();}return snapshot();}
         throw new IllegalArgumentException("Unknown operation");
     }
