@@ -1,0 +1,64 @@
+# SimControl 小米 11 版 3.3
+
+适用于 Xiaomi 11（venus）Android 14。实测系统为 HyperOS OS2.0.3.0.UKBMIXM。
+
+## 卡 1 · 单卡触发
+
+实测环境为 APatch、Vector 和 VoWiFiX。首次使用时，在 APatch 授权「双卡网络 · 小米 11」。首页选择卡 1，开启 Wi-Fi 通话，确认 SIM 归属地区并应用。在系统开关与漫游偏好页将本地通话偏好设为「仅 Wi-Fi」，开启漫游 Wi-Fi 通话。
+
+点底部「VoWiFi」，选择「卡 1」下的「跟随 SIM 并重试」。热点缺少 DNS 时选「跟随 SIM 并补全 DNS」。操作会短暂断开 Wi-Fi，重连后显示注册结果。等到「VoWiFi 已注册，连续三次确认 IWLAN」即完成。
+
+| 操作 | 用途 |
+| --- | --- |
+| 跟随 SIM 并补全 DNS | 同步 SIM 地区。热点缺少 DNS 时，给本次 Wi-Fi 连接和高通网络服务补充 1.1.1.1 与 223.5.5.5。下次连接重新获取网络设置 |
+| 跟随 SIM 并重试 | 备份卡 1 的 IMS 持久地区，按当前 SIM 归属地更新，重连时复核 |
+| 使用当前地区重试 | 保留持久地区并触发 Wi-Fi 通话 |
+| 恢复地区 | 恢复手机首次备份记录的卡 1 持久地区 |
+
+状态页分别显示通话开关、运营商注册、IMS 国家码回应和 EFS 持久值。基带驻网查询使用已安装的 VoWiFiX。地区备份保存在手机的 `/data/adb/simcontrol-venus/sip0-OS2.0.3.0.UKBMIXM.bin`。
+
+所有在用卡均选择关闭蜂窝且有卡使用 Wi-Fi 通话时，系统进入飞行模式并保留 Wi-Fi。另一张允许蜂窝的卡上线后，自动退出该模式。状态页的「蜂窝搜索 → 查看详情」显示基带驻网结果。
+
+恢复蜂窝时，在首页打开该卡「蜂窝搜索」，点「应用更改」。该卡的 Wi-Fi 通话随之关闭。通话偏好可在系统开关与漫游偏好页调整。
+
+## 安装与更新
+
+在已授权 Root 的 ADB 终端执行以下命令，随后重新启动手机加载模块。
+
+```powershell
+adb push SimControl-venus-3.3.apk /data/local/tmp/SimControl-venus.apk
+adb shell su -c 'pm install -r --force-queryable /data/local/tmp/SimControl-venus.apk'
+adb shell su -c '/data/adb/lspd/cli modules enable io.github.wificalling.simcontrol.venus'
+adb shell su -c '/data/adb/lspd/cli scope add io.github.wificalling.simcontrol.venus com.android.phone/0 com.android.systemui/0 org.codeaurora.ims/0 com.qualcomm.qti.cne/0'
+```
+
+## 电脑操作
+
+在项目根目录运行 `python venus/control.py` 查看状态。sim0 对应卡 1，sim1 对应卡 2。`python venus/control.py --slot 1 mode 0` 将卡 1 设为仅 Wi-Fi。
+
+```powershell
+python venus/control.py --venus sim-dns
+python venus/control.py --venus status
+```
+
+`sim`、`retry`、`restore` 分别对应同步 SIM 地区重试、保留地区重试和恢复地区。
+
+data、roaming 分别控制移动数据和漫游 Wi-Fi 通话，0 为关闭，1 为开启。mode、roamMode 分别控制本地和漫游偏好，0、1、2 分别为仅 Wi-Fi、蜂窝优先、Wi-Fi 优先。双卡方案由首页统一管理。
+
+以下命令用于刷新和检查每卡无线电、IMS、国家码及注册状态。
+
+```powershell
+adb shell su -c 'content call --uri content://io.github.wificalling.simcontrol.venus.config --method refreshStatus'
+adb shell dumpsys activity provider io.github.wificalling.simcontrol.venus/io.github.wificalling.simcontrol.ConfigProvider
+```
+
+## Windows 构建
+
+使用 JDK 21、Android SDK 34 和本地 Android 调试签名。添加 `--zig "Zig目录/zig.exe"` 可用 Zig 0.13.0 重建 ARM64 地区工具。
+
+```powershell
+python venus/test.py --jdk "JDK目录/bin"
+python venus/build.py --jdk "JDK目录/bin" --build-tools "SDK目录/build-tools/35.0.0" --sdk-jar "SDK目录/platforms/android-34/android.jar" --ks "调试签名.jks" --output SimControl-venus-3.3.apk
+```
+
+小米 11 版基于 [SimControl](https://github.com/RainSun0322/SimControl/tree/e1ebc755405462cce1eb1772f8cb37884b84610f)。地区工具使用 [VoWiFiX 的 DIAG 通信代码](https://github.com/iniwex5/VoWiFiX/blob/990ba9b046b472ac7941d4a87262ccf15dc20df9/efs-tool/vowifix_efs.c)，源码和 GPLv3 许可位于 `venus/native`。

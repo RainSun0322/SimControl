@@ -1,0 +1,40 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.wificalling.simcontrol.venus" android:versionCode="6" android:versionName="3.3-venus">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <queries>
+        <package android:name="com.qualcomm.qti.cne"/>
+        <package android:name="org.codeaurora.ims"/>
+        <package android:name="com.android.phone"/>
+        <package android:name="com.android.systemui"/>
+    </queries>
+    <application android:label="双卡网络 · 小米 11" android:icon="@drawable/ic_module" android:theme="@style/AppTheme" android:allowBackup="false" android:directBootAware="true">
+        <meta-data android:name="xposedmodule" android:value="true"/>
+        <meta-data android:name="xposedminversion" android:value="82"/>
+        <meta-data android:name="xposeddescription" android:value="小米 11 双卡网络、IMS 和 Wi-Fi 通话管理"/>
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope"/>
+        <activity android:name=".MainActivity" android:exported="true"/>
+        <activity android:name="io.github.wificalling.simcontrol.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <provider android:name="io.github.wificalling.simcontrol.ConfigProvider" android:authorities="io.github.wificalling.simcontrol.venus.config" android:exported="true"/>
+        <service android:name="io.github.wificalling.simcontrol.CoordinatorService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Dual SIM Wi-Fi calling connectivity monitoring and recovery"/>
+        </service>
+        <receiver android:name="io.github.wificalling.simcontrol.BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -1,6 +1,7 @@
 package io.github.wificalling.simcontrol;
 
 import android.content.Context;
+import android.content.Intent;
 import android.os.*;
 import android.provider.Settings;
 import java.lang.reflect.Method;
@@ -18,6 +19,8 @@ final class StatusIcons {
  private static Context context;
  private static Object controller;
  private static Method mobileMethod;
+ private static Class<?> venusMobileState;
+ private static boolean venus;
  private static List<Object> latestMobile=new ArrayList<>();
  private static final int[] renderedSub={-1,-1};
  private static boolean routed;
@@ -26,6 +29,7 @@ final class StatusIcons {
  private static final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor();
 
  static void install(ClassLoader loader){try{
+  if("venus".equals(Build.DEVICE)){installVenus(loader);return;}
   Class<?> list=XposedHelpers.findClass("com.android.systemui.statusbar.phone.StatusBarIconList",loader);
   XposedHelpers.findAndHookConstructor(list,String[].class,new XC_MethodHook(){
    @Override protected void beforeHookedMethod(MethodHookParam p){
@@ -76,13 +80,80 @@ final class StatusIcons {
   PhoneRuntime.log("Per-SIM icons installed (native signal/roaming, plane, VoWiFi)");
  }catch(Throwable e){PhoneRuntime.log("Icon hooks: "+e);}}
 
+ private static void installVenus(ClassLoader loader)throws Throwable{
+  venus=true;
+  hookAirplaneTile(loader,"com.android.systemui.qs.tiles.MiuiAirplaneModeTile");
+  hookAirplaneTile(loader,"com.android.systemui.qs.tiles.AirplaneModeTile");
+  Class<?> list=XposedHelpers.findClass("com.android.systemui.statusbar.phone.StatusBarIconList",loader);
+  XposedHelpers.findAndHookConstructor(list,String[].class,new XC_MethodHook(){
+   @Override protected void beforeHookedMethod(MethodHookParam p){
+    ArrayList<String> slots=new ArrayList<>(Arrays.asList((String[])p.args[0]));
+    if(!slots.contains("mobile"))return;
+    slots.remove("airplane");for(String slot:ORDER)slots.remove(slot);
+    int i=slots.indexOf("mobile");slots.add(i++,"airplane");i++;
+    for(String slot:ORDER)slots.add(i++,slot);
+    p.args[0]=slots.toArray(new String[0]);
+   }
+  });
+  venusMobileState=XposedHelpers.findClass(
+   "com.android.systemui.statusbar.phone.StatusBarSignalPolicy$MobileIconState",loader);
+  Class<?> impl=XposedHelpers.findClass("com.android.systemui.statusbar.phone.StatusBarIconControllerImpl",loader);
+  mobileMethod=impl.getDeclaredMethod("setMobileIcons",String.class,List.class);
+  mobileMethod.setAccessible(true);
+  XposedBridge.hookAllConstructors(impl,new XC_MethodHook(){
+   @Override protected void afterHookedMethod(MethodHookParam p){
+    if(controller!=null)return;
+    context=(Context)p.args[0];controller=p.thisObject;
+    worker.scheduleWithFixedDelay(StatusIcons::refresh,0,2,TimeUnit.SECONDS);
+   }
+  });
+  XposedBridge.hookMethod(mobileMethod,new XC_MethodHook(){
+   @Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{
+    if(!"mobile".equals(p.args[0])||p.thisObject!=controller)return;
+    latestMobile=copyStates((List<?>)p.args[1]);
+    if(!config.getBoolean("enabled")){clearCustom();routed=false;return;}
+    renderMobile();renderDecorations();p.setResult(null);
+   }
+  });
+  XposedBridge.hookAllMethods(impl,"removeAllIconsForSlot",new XC_MethodHook(){
+   @Override protected void afterHookedMethod(MethodHookParam p){
+    if(p.thisObject!=controller||!"mobile".equals(p.args[0]))return;
+    if(clearingOriginal)return;
+    latestMobile.clear();clearCustom();routed=false;lastLayout="";
+   }
+  });
+  PhoneRuntime.log("Venus per-SIM icons and airplane tile installed");
+ }
+
+ private static void hookAirplaneTile(ClassLoader loader,String name){
+  try{
+   Class<?> tile=XposedHelpers.findClass(name,loader);
+   XposedBridge.hookAllMethods(tile,"getLongClickIntent",new XC_MethodHook(){
+    @Override protected void beforeHookedMethod(MethodHookParam p){
+     Intent intent=new Intent();
+     intent.setClassName(Contract.PACKAGE,"io.github.wificalling.simcontrol.MainActivity");
+     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+     p.setResult(intent);
+    }
+   });
+   XposedBridge.hookAllMethods(tile,"handleClick",new XC_MethodHook(){
+    @Override protected void beforeHookedMethod(MethodHookParam p){
+     if(context==null||!config.getBoolean("enabled")||!StatusViewModel.live(config))return;
+     try{Contract.call(context,"tile",null);p.setResult(null);}
+     catch(Throwable e){PhoneRuntime.log("Tile command: "+e);}
+    }
+   });
+  }catch(Throwable e){PhoneRuntime.log("Airplane tile hook "+name+": "+e);}
+ }
+
  private static boolean clearingOriginal;
  private static void clearOriginal(){
   clearingOriginal=true;
   try{XposedHelpers.callMethod(controller,"removeAllIconsForSlot","mobile");}
   finally{clearingOriginal=false;}
  }
- private static List<Object> copyStates(List<?> states){
+ @SuppressWarnings("unchecked") private static List<Object> copyStates(List<?> states){
+  if(venus)return (List<Object>)XposedHelpers.callStaticMethod(venusMobileState,"copyStates",states);
   ArrayList<Object> result=new ArrayList<>();
   for(Object state:states)result.add(XposedHelpers.callMethod(state,"copy"));
   return result;
@@ -100,7 +171,7 @@ final class StatusIcons {
   for(int slot=0;slot<2;slot++){
    int sub=config.getInt(Contract.k(slot,"subId"),-1);Object found=null;
    if(kind(slot)==IconPolicy.SIGNAL)for(Object state:latestMobile)
-    if(XposedHelpers.getIntField(state,"subId")==sub){found=XposedHelpers.callMethod(state,"copy");break;}
+    if(XposedHelpers.getIntField(state,"subId")==sub){found=copyStates(Collections.singletonList(state)).get(0);break;}
    if(found==null){if(renderedSub[slot]!=-1)remove(MOBILE[slot]);renderedSub[slot]=-1;continue;}
    if(renderedSub[slot]!=sub){remove(MOBILE[slot]);renderedSub[slot]=sub;}
    // VoWiFi has its own adjacent slot. Every other native mobile field stays unchanged.
@@ -111,12 +182,14 @@ final class StatusIcons {
  }
  private static void icon(String slot,int resource,String description,boolean visible){
   if(resource==0)throw new IllegalStateException("Missing native icon: "+slot);
-  XposedHelpers.callMethod(controller,"setIcon",slot,resource,description);
+  if(venus)XposedHelpers.callMethod(controller,"setIcon",description,slot,resource);
+  else XposedHelpers.callMethod(controller,"setIcon",slot,resource,description);
   XposedHelpers.callMethod(controller,"setIconVisibility",slot,visible);
  }
  private static void renderDecorations(){
   if(!config.getBoolean("enabled"))return;
-  int plane=context.getResources().getIdentifier("stat_sys_airplane_mode","drawable","com.android.systemui");
+  String planeName=venus?"stat_sys_signal_flightmode_tint":"stat_sys_airplane_mode";
+  int plane=context.getResources().getIdentifier(planeName,"drawable","com.android.systemui");
   int wifi=context.getResources().getIdentifier("stat_sys_vowifi_tint","drawable","com.android.systemui");
   // Global airplane mode has exactly one system airplane; per-SIM base icons disappear.
   icon("airplane",plane,"飞行模式",airplane());

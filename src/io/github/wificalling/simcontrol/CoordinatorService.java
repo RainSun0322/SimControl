@@ -15,7 +15,9 @@ public final class CoordinatorService extends Service {
   if(Coordinator.busy)return;Bundle b;try{b=Contract.call(this,"snapshot",null);}catch(Exception e){return;}if(lastEpoch!=b.getLong("epoch")){lastEpoch=b.getLong("epoch");java.util.Arrays.fill(failed,false);java.util.Arrays.fill(retry,0);java.util.Arrays.fill(attempts,0);}
   boolean tasks=false;long now=SystemClock.elapsedRealtime();long n=b.getLong("networkId",0);if(n!=network){network=n;stable=now;retry[0]=retry[1]=0;}
   for(int s=0;s<2;s++){String k=Contract.k(s,"");if(!b.getBoolean("enabled")||b.getBoolean("override")||!b.getBoolean(k+"intent")||!b.getBoolean(k+"wfc")||!Contract.bound(b,s))continue;
-   if(b.getBoolean(k+"wfcAvailable")||b.getBoolean(k+"wfcUser")&&!b.getBoolean(k+"paused")&&completedHal[s]==b.getLong(k+"imsHalEpoch")&&completedPid[s]==b.getInt("phonePid"))continue;
+   boolean applied=Contract.VENUS&&b.getInt(k+"radio",-1)==0;
+   if(b.getBoolean(k+"wfcAvailable")||b.getBoolean(k+"wfcUser")&&!b.getBoolean(k+"paused")&&
+     (applied||completedHal[s]==b.getLong(k+"imsHalEpoch")&&completedPid[s]==b.getInt("phonePid")))continue;
    tasks=true;if(!b.getBoolean("wifi")||!RecoveryState.stable(now,stable)||Contract.blocked(b,s)||failed[s]||now<retry[s])continue;
    if(b.getBoolean(k+"paused")&&b.getInt(k+"recovery",0)==0)continue;
    final int slot=s;final long epoch=b.getLong("epoch");final boolean paused=b.getBoolean(k+"paused");Coordinator.busy=true;

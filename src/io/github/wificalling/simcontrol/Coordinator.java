@@ -11,11 +11,32 @@ final class Coordinator {
  private final Context context;private final Progress progress;
  Coordinator(Context c,Progress p){context=c.getApplicationContext();progress=p;}
  Bundle state(){return Contract.call(context,"snapshot",null);}
- private void phase(int s,String text){ActivationTrace.write(context,s,"phase="+text);Bundle b=new Bundle();b.putString(Contract.k(s,"phase"),text);Contract.call(context,"report",b);progress.show("卡 "+(s+1)+"："+text);}
+ void phase(int s,String text){ActivationTrace.write(context,s,"phase="+text);Bundle b=new Bundle();b.putString(Contract.k(s,"phase"),text);Contract.call(context,"report",b);progress.show("卡 "+(s+1)+"："+text);}
+ private boolean syncSim,experiment,temporaryDns;
+ void venusAttempt(long epoch,boolean force,boolean dns)throws Exception{
+  experiment=true;syncSim=force;temporaryDns=dns;
+  prepare(0,epoch,false);
+ }
+ private void checkCountry(long epoch,Bundle initial,String stage)throws Exception{
+  checkSession(0,epoch,initial);
+  Bundle current=state();
+  if(!current.getBoolean("airplane")||current.getInt("s0.radio",-1)!=0||current.getInt("s1.subId",-1)>=0)
+   throw new IllegalStateException("等待卡 1 单卡飞行模式 · 飞行="+current.getBoolean("airplane")
+       +" · 无线电="+current.getInt("s0.radio",-1)+" · 卡 2="+current.getInt("s1.subId",-1));
+  String before=NativeTools.venusCountry(context,"read");
+  checkSession(0,epoch,initial);
+  String target=CountryPolicy.normalize(initial.getString("s0.simCountry",""));
+  String after=syncSim?NativeTools.venusCountry(context,target):before;
+  ActivationTrace.write(context,0,stage+" EFS="+before+" -> "+after);
+  QueryStore.recordEfs(context,this,initial,0,after);
+  if(syncSim&&!target.equals(after))throw new IllegalStateException("持久地区回读 "+after);
+  checkSession(0,epoch,initial);
+ }
  void check(long epoch)throws Exception{Bundle b=state();if(b.getLong("epoch")!=epoch||b.getBoolean("override"))throw new IllegalStateException("操作已取消，请重新确认");if(SystemClock.elapsedRealtime()-b.getLong("phoneTime",0)>5000||b.getInt("phonePid",-1)<1)throw new IllegalStateException("电话服务尚未连接");}
  void radio(long epoch)throws Exception{
-  check(epoch);Bundle b=state();Policy.Plan plan=new Policy.Plan(Contract.mask(b,"cell"),Contract.mask(b,"wfc"));
-  for(int s=0;s<2;s++)if((plan.wfcMask&(1<<s))==0)wfc(s,false,epoch);
+  check(epoch);Bundle b=state();int wfcMask=Contract.mask(b,"wfc"),radioMask=Contract.mask(b,"cell");
+  Policy.Plan plan=new Policy.Plan(Contract.VENUS?Policy.exclusiveRadio(radioMask,wfcMask):radioMask,wfcMask);
+  for(int s=0;s<2;s++)if((plan.wfcMask&(1<<s))==0&&(!Contract.VENUS||b.getInt(Contract.k(s,"subId"),-1)>=0))wfc(s,false,epoch);
   progress.show("正在应用蜂窝与 Wi-Fi 配置…");
   Bundle q=new Bundle();q.putInt("mask",plan.radioMask);q.putBoolean("airplane",plan.airplane);q.putInt("wifi",plan.wifi);Rpc.request(context,"phone","radio",-1,q,epoch);check(epoch);
   long end=SystemClock.elapsedRealtime()+30000;
@@ -29,18 +50,44 @@ final class Coordinator {
   if(!sampled.getBoolean("wifiReconnectReady"))throw new IllegalStateException("请重启手机以加载 Wi-Fi 重连与保护豁免");
   if(mask<1||mask>3)throw new IllegalArgumentException("mask");
   if(!sampled.getBoolean("wifi"))throw new IllegalStateException("请先连接 Wi-Fi");
-  String[] targets=new String[2];int opened=0;
+  String[] targets=new String[2];int opened=0,verifiedMask=0;
   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){String k=Contract.k(slot,"");
    if(!sampled.getBoolean(k+"wfc")||!Contract.bound(sampled,slot)||!sampled.getBoolean(k+"imsSender"))throw new IllegalStateException("请确认此 SIM 的国家码与 IMS 方案");
    if(Contract.blocked(sampled,slot))throw new IllegalStateException("等待保护条件解除");
    boolean fix=sampled.getBoolean(k+"fixCountry",true);String target=CountryPolicy.normalize(fix?sampled.getString(k+"country",""):sampled.getString(k+"acceptedCountry",""));
    if(fix&&target.isEmpty())target=CountryPolicy.normalize(sampled.getString(k+"simCountry",""));
-   if(target.isEmpty())throw new IllegalStateException("请确认有效国家码");targets[slot]=target;
+   if(target.isEmpty()&&(fix||!Contract.VENUS))throw new IllegalStateException("请确认有效国家码");targets[slot]=target;
   }
   try{
    for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){String k=Contract.k(slot,"");
     checkSession(slot,epoch,sampled);if(automatic&&sampled.getBoolean(k+"paused"))verifyRestore(slot,sampled);
-    phase(slot,"正在启动 VoWiFi，准备写入国家码与 IMS 能力…");opened|=1<<slot;wfc(slot,true,epoch);
+    if(Contract.VENUS){
+     phase(slot,"正在关闭本卡蜂窝并核验无线电状态…");
+     Bundle request=new Bundle();request.putString("identity",sampled.getString(k+"identity",""));
+     Rpc.request(context,"phone","wifiOnly",slot,request,epoch);
+     long until=SystemClock.elapsedRealtime()+15000;
+     while(state().getInt(k+"radio",-1)!=0&&SystemClock.elapsedRealtime()<until){
+      checkSession(slot,epoch,sampled);Thread.sleep(300);
+     }
+     checkSession(slot,epoch,sampled);
+     if(state().getInt(k+"radio",-1)!=0)throw new IllegalStateException("等待本卡蜂窝关闭超时");
+     if(experiment){
+      if(!"已脱网".equals(NativeTools.servingNetwork(0)))throw new IllegalStateException("等待基带确认脱网");
+      if(state().getBoolean("s0.wfcUser")){wfc(0,false,epoch);Thread.sleep(1500);}
+      checkCountry(epoch,sampled,"before-wfc");
+     }
+    }
+    phase(slot,"正在启动 VoWiFi…");opened|=1<<slot;wfc(slot,true,epoch);
+    if(Contract.VENUS){
+     checkSession(slot,epoch,sampled);
+     if(sampled.getBoolean(k+"fixCountry",true)){
+      phase(slot,"正在向 IMS 提交国家码 "+targets[slot]);
+      sendCountry(slot,sampled.getString(k+"identity",""),targets[slot],epoch);
+      if(experiment)checkCountry(epoch,sampled,"after-ims");
+     }
+     checkSession(slot,epoch,sampled);
+     continue;
+    }
     boolean ready=false;long end=SystemClock.elapsedRealtime()+30000;
     while(SystemClock.elapsedRealtime()<end){checkSession(slot,epoch,sampled);
      if(sampled.getBoolean(k+"fixCountry",true)){phase(slot,"正在更新国家码 "+targets[slot]+"…");sendCountry(slot,sampled.getString(k+"identity",""),targets[slot],epoch);}
@@ -52,29 +99,85 @@ final class Coordinator {
     finishSms(slot,epoch,sampled);
    }
    // Wi-Fi is shared: all selected SIMs are prepared before a single reconnect.
-   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){
+   if(!Contract.VENUS)for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){
     checkSession(slot,epoch,sampled);NativeTools.Country country=NativeTools.country(context,slot);SmsModel sms=NativeTools.sms(context,slot);checkSession(slot,epoch,sampled);cacheCountry(slot,country,sampled);cacheSms(slot,sms,sampled);
     if(!targets[slot].equals(country.valid()))throw new IllegalStateException("重连前国家码已变化");requireSms(slot,sms,sampled);
    }
    int owner=(mask&1)!=0?0:1;Bundle request=new Bundle();request.putString("identity",sampled.getString(Contract.k(owner,"identity"),""));
-   phase(owner,"配置已核验，正在重连当前 Wi-Fi…");Rpc.request(context,"phone","wifiReconnect",owner,request,epoch);
+   if(temporaryDns){
+    Bundle lease=new Bundle();lease.putLong("ticket",epoch);
+    Contract.call(context,"beginVenusRelay",lease);
+   }
+   phase(owner,Contract.VENUS?"同卡蜂窝已关闭，正在重连当前 Wi-Fi…":"配置已核验，正在重连当前 Wi-Fi…");Rpc.request(context,"phone","wifiReconnect",owner,request,epoch);
+   if(experiment)checkCountry(epoch,sampled,"after-wifi");
+   if(temporaryDns){
+    checkSession(0,epoch,sampled);
+    String cmd="CLASSPATH="+NativeTools.quote(context.getApplicationInfo().sourceDir+
+       ":/apex/com.android.tethering/javalib/service-connectivity.jar")+
+       " app_process /system/bin io.github.wificalling.simcontrol.venus.VenusDns test";
+    NativeTools.Output dns=NativeTools.shell(cmd);
+    ActivationTrace.write(context,0,"DNS result="+dns.code+" "+dns.text.trim());
+    checkSession(0,epoch,sampled);
+    if(dns.code==0)phase(0,"已解析 SIM 运营商网关，等待注册…");
+    else phase(0,"保留当前网络 DNS，继续检查注册…");
+   }
    for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){String k=Contract.k(slot,"");
+    if(Contract.VENUS&&sampled.getBoolean(k+"fixCountry",true)){
+     checkSession(slot,epoch,sampled);
+     String stored="";
+     try{stored=NativeTools.efs(context,slot);}catch(Exception e){ActivationTrace.write(context,slot,"EFS: "+e.getMessage());}
+     if(!stored.isEmpty()&&!stored.equalsIgnoreCase(targets[slot])){
+      checkSession(slot,epoch,sampled);
+      phase(slot,"Wi-Fi 重连后正在同步 IMS 国家码 "+targets[slot]);
+      sendCountry(slot,sampled.getString(k+"identity",""),targets[slot],epoch);
+     }
+    }
     phase(slot,"Wi-Fi 已重连，等待 VoWiFi 恢复…");boolean ready=false;long end=SystemClock.elapsedRealtime()+45000;
+    long followup=end-30000;
     while(SystemClock.elapsedRealtime()<end){checkSession(slot,epoch,sampled);Bundle current=state();
-     if(current.getBoolean(k+"wfcAvailable")){
+     if(experiment&&SystemClock.elapsedRealtime()>=followup){checkCountry(epoch,sampled,"wait-15s");followup=Long.MAX_VALUE;}
+     if(current.getBoolean(k+"wfcAvailable")||Contract.VENUS&&!current.containsKey(k+"networkImsTime")){
       Bundle query=new Bundle();query.putString("identity",sampled.getString(k+"identity",""));
       try{Rpc.request(context,"ims","networkStatus",slot,query,epoch);current=state();ready=StatusViewModel.networkImsFresh(current,slot)&&current.getInt(k+"networkImsState",-1)==1&&current.getInt(k+"networkImsRat",-1)==18;}catch(Exception transientState){checkSession(slot,epoch,sampled);}
-      if(ready)break;
+      if(ready&&current.getBoolean(k+"wfcAvailable"))break;
+      ready=false;
      }Thread.sleep(500);
+    }
+    if(experiment&&ready){
+     String nas=NativeTools.servingNetwork(0);
+     ActivationTrace.write(context,0,"IWLAN NAS="+nas+" radio="+state().getInt("s0.radio",-1));
+     if(!"已脱网".equals(nas))throw new IllegalStateException("基带驻网核验结果为 "+nas);
+    }
+    if(experiment)checkCountry(epoch,sampled,"registration-check");
+    if(!ready&&Contract.VENUS&&state().getBoolean(k+"wfcUser")&&state().getInt(k+"radio",-1)==0){
+     checkSession(slot,epoch,sampled);
+     QueryStore.query(context,this,progress);
+     checkSession(slot,epoch,sampled);
+     phase(slot,"蜂窝已关闭 · 等待运营商注册 Wi-Fi 通话");
+     continue;
     }
     if(!ready)throw new IllegalStateException("Wi-Fi 已重连，VoWiFi 尚未恢复");
     // A reconnect is followed by verification only; never silently write or reconnect again.
-    for(int read=0;read<3;read++){checkSession(slot,epoch,sampled);NativeTools.Country country=NativeTools.country(context,slot);SmsModel sms=NativeTools.sms(context,slot);checkSession(slot,epoch,sampled);cacheCountry(slot,country,sampled);cacheSms(slot,sms,sampled);
+    for(int read=0;read<3;read++){checkSession(slot,epoch,sampled);
+     if(Contract.VENUS){
+      Bundle q=new Bundle();q.putString("identity",sampled.getString(k+"identity",""));
+      Rpc.request(context,"ims","networkStatus",slot,q,epoch);
+      Bundle current=state();
+      if(!StatusViewModel.networkImsFresh(current,slot)||current.getInt(k+"networkImsState",-1)!=1
+         ||current.getInt(k+"networkImsRat",-1)!=18||!current.getBoolean(k+"wfcAvailable"))
+       throw new IllegalStateException("IMS 已切换承载网络，请刷新");
+      if(read<2)Thread.sleep(2000);
+      continue;
+     }
+     NativeTools.Country country=NativeTools.country(context,slot);SmsModel sms=NativeTools.sms(context,slot);checkSession(slot,epoch,sampled);cacheCountry(slot,country,sampled);cacheSms(slot,sms,sampled);
      if(!targets[slot].equals(country.valid()))throw new IllegalStateException("Wi-Fi 重连后国家码读回不一致");requireSms(slot,sms,sampled);if(read<2)Thread.sleep(2000);
     }
     if(!state().getBoolean(k+"wfcAvailable"))throw new IllegalStateException("核验后 VoWiFi 尚未可用");
+    verifiedMask|=1<<slot;
    }
-   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){Bundle mark=new Bundle();mark.putInt("slot",slot);Contract.call(context,"recovered",mark);ActivationTrace.write(context,slot,"complete after_wifi_reconnect country="+targets[slot]);phase(slot,"VoWiFi 已恢复，国家码与 IMS 能力已核验");}
+   for(int slot=0;slot<2;slot++)if((mask&(1<<slot))!=0){
+    if(Contract.VENUS&&(verifiedMask&(1<<slot))==0)continue;
+    Bundle mark=new Bundle();mark.putInt("slot",slot);Contract.call(context,"recovered",mark);ActivationTrace.write(context,slot,"complete after_wifi_reconnect country="+targets[slot]);phase(slot,Contract.VENUS?"VoWiFi 已注册，连续三次确认 IWLAN":"VoWiFi 已恢复，国家码与 IMS 能力已核验");}
   }catch(Exception failure){
    long closingEpoch=epoch;boolean canClose=state().getLong("epoch")==epoch;
    for(int slot=0;slot<2;slot++)if((opened&(1<<slot))!=0){ActivationTrace.write(context,slot,"failure-before-close="+failure.getMessage());
@@ -88,6 +191,8 @@ final class Coordinator {
  private void requireSms(int slot,SmsModel sms,Bundle sampled){String k=Contract.k(slot,"");boolean matches=sampled.getBoolean(k+"overwrite")?SmsActivation.matches(sms,sampled.getInt(k+"master",1),sampled.getInt(k+"home",0),sampled.getInt(k+"roaming",0)):sms.present&&NativeTools.smsKey(sms).equals(sampled.getString(k+"acceptedSms",""));if(!matches)throw new IllegalStateException("IMS 能力读回不一致，请查询状态");}
  private void checkSession(int slot,long epoch,Bundle initial)throws Exception{
   check(epoch);Bundle now=state();String k=Contract.k(slot,"");
+  if(Contract.VENUS&&!CountryPolicy.sameHome(initial.getString(k+"simCountry"),now.getString(k+"simCountry")))
+   throw new IllegalStateException("SIM 归属地区已变化，请重新确认");
   if(!initial.getString(k+"identity","").equals(now.getString(k+"identity",""))||initial.getInt("imsPid",-1)!=now.getInt("imsPid",-2)||initial.getLong(k+"imsHalEpoch",-1)!=now.getLong(k+"imsHalEpoch",-2)||!now.getBoolean(k+"intent")||!now.getBoolean(k+"wfc")||Contract.blocked(now,slot)||!now.getBoolean("wifi"))throw new IllegalStateException("IMS 或网络条件已变化，停止操作");
  }
  private SmsModel finishSms(int s,long epoch,Bundle initial)throws Exception{
