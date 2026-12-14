@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 root = Path(__file__).resolve().parent
@@ -14,7 +15,7 @@ signing = parser.add_mutually_exclusive_group(required=True)
 signing.add_argument('--ks', type=Path)
 signing.add_argument('--unsigned', action='store_true')
 parser.add_argument('--output', type=Path, default=Path('SimControl-venus.apk'))
-parser.add_argument('--zig', type=Path)
+parser.add_argument('--zig', type=Path, required=True)
 args = parser.parse_args()
 jdk, bt, sdk = args.jdk, args.build_tools, args.sdk_jar
 suffix = '.exe' if os.name == 'nt' else ''
@@ -29,17 +30,24 @@ with tempfile.TemporaryDirectory(dir='.') as work:
     base = dest / 'base.apk'
     resources = dest / 'res.zip'
     aligned = dest / 'aligned.apk'
-    native = root/'venus-country'
-    if args.zig:
-        native = dest/'venus-country'
-        run(args.zig, 'cc', '-target', 'aarch64-linux-musl', '-static', '-Os',
-            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-s',
-            root/'native/venus-country.c', '-o', native)
+    native = dest/'venus-country'
+    run(args.zig, 'cc', '-target', 'aarch64-linux-musl', '-static', '-Os',
+        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-s',
+        root/'native/venus-country.c', '-o', native)
+    manifest = root/'AndroidManifest.xml'
+    package = ET.parse(manifest).getroot().attrib['package']
+    target = dest/'BuildTarget.java'
+    target.write_text('package io.github.wificalling.simcontrol;\n'
+                      'final class BuildTarget { static final String PACKAGE = "' + package + '"; }\n',
+                      encoding='utf-8')
+    venus_res = dest/'venus-res.zip'
     run(aapt2, 'compile', '--dir', root.parent/'res', '-o', resources)
-    run(aapt2, 'link', '-o', base, '-I', sdk, '--manifest', root/'AndroidManifest.xml', resources)
+    run(aapt2, 'compile', '--dir', root/'res', '-o', venus_res)
+    run(aapt2, 'link', '-o', base, '-I', sdk, '--manifest', manifest, resources, venus_res)
     api = root.parent/'libs/xposed-api-82.jar'
     run(javac, '-encoding', 'UTF-8', '--release', '8', '-cp', os.pathsep.join(map(str, (sdk, api))), '-d', dest,
-        *sorted(root.glob('*.java')), *sorted((root.parent/'src').rglob('*.java')))
+        target, *sorted(root.glob('*.java')),
+        *sorted(p for p in (root.parent/'src').rglob('*.java') if p.name != 'BuildTarget.java'))
     run(java, '-cp', bt/'lib/d8.jar', 'com.android.tools.r8.D8', '--min-api', '34',
         '--lib', sdk, '--classpath', api, '--output', dest, *sorted(dest.rglob('*.class')))
     with zipfile.ZipFile(base, 'a') as apk:

@@ -29,7 +29,7 @@ final class StatusIcons {
  private static final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor();
 
  static void install(ClassLoader loader){try{
-  if("venus".equals(Build.DEVICE)){installVenus(loader);return;}
+  if(Contract.VENUS){installVenus(loader);return;}
   Class<?> list=XposedHelpers.findClass("com.android.systemui.statusbar.phone.StatusBarIconList",loader);
   XposedHelpers.findAndHookConstructor(list,String[].class,new XC_MethodHook(){
    @Override protected void beforeHookedMethod(MethodHookParam p){

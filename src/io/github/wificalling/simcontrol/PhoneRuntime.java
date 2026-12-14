@@ -13,7 +13,7 @@ import java.lang.reflect.Member;
 import de.robv.android.xposed.*;
 
 final class PhoneRuntime {
- static final String BUILD=Contract.VENUS?"venus-android14-v3.4":"2026-11-13-sim13";
+ static final String BUILD=Contract.VENUS?"venus-android14-v3.4-r2":"2026-11-13-sim13";
  private static int modemRadio(int slot){
   if(subscriptionId(slot)<0)return -1;
   Object ph=phone(slot);
@@ -29,7 +29,8 @@ final class PhoneRuntime {
  static void approve(int s){approvals.updateAndGet(v->v|(1<<s));}
  static void deny(int s){approvals.updateAndGet(v->v&~(1<<s));}
  private static final long[] approvedHal={-1,-1};
- private static final String[] approvedIdentity={"",""}; static final ThreadLocal<Boolean> internal=new ThreadLocal<>();
+ private static final String[] approvedIdentity={"",""};
+ private static final PhoneCallScope internal=new PhoneCallScope();
  private static final ThreadLocal<Boolean> inCountryHook=new ThreadLocal<>();
  private static volatile String lastDetectorCountry="未检测";
  private static volatile boolean detectorBootRefreshed;private static volatile String lastDefaultNetIso="";
@@ -46,8 +47,8 @@ final class PhoneRuntime {
  static void log(String s){XposedBridge.log("[SimControl] "+s);}
  static Object phone(int s){return XposedHelpers.callStaticMethod(XposedHelpers.findClass("com.android.internal.telephony.PhoneFactory",loader),"getPhone",s);}
  static Object ims(int s){return XposedHelpers.callStaticMethod(XposedHelpers.findClass("com.android.ims.ImsManager",loader),"getInstance",context,s);}
- private static boolean venus14(){return Build.DEVICE.equals("venus")&&Build.VERSION.SDK_INT==34;}
- private static boolean internalPhoneCall(){return Boolean.TRUE.equals(internal.get())||(venus14()&&Binder.getCallingUid()==android.os.Process.myUid());}
+ private static boolean venus14(){return Contract.VENUS;}
+ private static boolean internalPhoneCall(){return internal.active();}
  private static Object telephonyApi()throws Throwable{
   Object service=telephonyService;if(service!=null)return service;
   Class<?> api=XposedHelpers.findClass("com.android.internal.telephony.ITelephony",loader);
@@ -61,7 +62,9 @@ final class PhoneRuntime {
  private static Object telephonyCall(String name,Object... args)throws Throwable{
   Class<?>[] types=new Class<?>[args.length];
   for(int i=0;i<args.length;i++)types[i]=args[i] instanceof Integer?int.class:args[i] instanceof Boolean?boolean.class:String.class;
-  return XposedHelpers.callMethod(telephonyApi(),name,types,args);
+  try(PhoneCallScope.Token ignored=internal.enter()){
+   return XposedHelpers.callMethod(telephonyApi(),name,types,args);
+  }
  }
  private static int subscriptionId(int slot){
   if(context==null||slot<0||slot>1)return -1;
@@ -101,7 +104,7 @@ final class PhoneRuntime {
    String k=Contract.k(s,"");SubscriptionInfo found=null;if(subs!=null)for(SubscriptionInfo i:subs)if(i.getSimSlotIndex()==s){if(found!=null)throw new IllegalStateException("重复卡槽映射");found=i;}
    b.putInt(k+"subId",found==null?-1:found.getSubscriptionId());if(found!=null||tm.getSimState(s)==TelephonyManager.SIM_STATE_ABSENT)b.putString(k+"identity",found==null?"":identity(found.getIccId(),before.getString("salt","")));b.putString(k+"simName",found==null?"未插卡":found.getDisplayName()==null||found.getDisplayName().toString().trim().isEmpty()?"SIM "+(s+1):found.getDisplayName().toString());b.putString(k+"operator",found==null?"未插卡":found.getCarrierName().toString());b.putString(k+"simCountry",found==null?"":CountryPolicy.select("",found.getCountryIso(),tm.createForSubscriptionId(found.getSubscriptionId()).getSimCountryIso()));b.putInt(k+"simState",tm.getSimState(s));
    Object p=phone(s);if(p==null)continue;int subId=found==null?-1:found.getSubscriptionId();if(!venus14())p.getClass().getMethod("setRadioPower",boolean.class,boolean.class,boolean.class,boolean.class);b.putBoolean(k+"data",venus14()?subId>=0&&(Boolean)telephonyCall("isUserDataEnabled",subId):(Boolean)XposedHelpers.callMethod(XposedHelpers.callMethod(p,"getDataEnabledSettings"),"isUserDataEnabled"));b.putString(k+"wwan",String.valueOf(XposedHelpers.callMethod(p,"getServiceState")));b.putInt(k+"radio",binderInt(213,s,true));PhoneStatus.collect(b,k,p,tm.createForSubscriptionId(subId),b.getInt(k+"radio",-1));b.putString(k+"localeCountry",rawLocaleCountry(p));
-   internal.set(true);try{b.putBoolean(k+"wfcUser",venus14()?subId>=0&&(Boolean)telephonyCall("isVoWiFiSettingEnabled",subId):(Boolean)XposedHelpers.callMethod(ims(s),"isWfcEnabledByUser"));}finally{internal.remove();}
+   try(PhoneCallScope.Token ignored=internal.enter()){b.putBoolean(k+"wfcUser",venus14()?subId>=0&&(Boolean)telephonyCall("isVoWiFiSettingEnabled",subId):(Boolean)XposedHelpers.callMethod(ims(s),"isWfcEnabledByUser"));}
    b.putBoolean(k+"wfcAvailable",(Boolean)XposedHelpers.callMethod(p,"isWifiCallingEnabled"));b.putBoolean(k+"imsRegistered",(Boolean)XposedHelpers.callMethod(p,"isImsRegistered"));
    try{Object ip=XposedHelpers.callMethod(p,"getImsPhone");b.putString(k+"imsCapabilities",String.valueOf(XposedHelpers.getObjectField(XposedHelpers.callMethod(ip,"getCallTracker"),"mMmTelCapabilities")));}catch(Throwable ignored){b.putString(k+"imsCapabilities","未读取");}
   }
@@ -135,7 +138,18 @@ final class PhoneRuntime {
   controls.execute(()->{try{for(int s=0;s<2;s++){final int slot=s;if(venus14()){synchronized(dataLock){if(!active()||!networkSwitch.current(ticket)||connectedWifi()==0)continue;int subId=subscriptionId(slot);if(subId>=0&&userDataEnabled(subId))setUserDataForSlot(slot,false);}}else onPhone(slot,()->{synchronized(dataLock){if(!active()||!networkSwitch.current(ticket)||connectedWifi()==0)return;Object ph=phone(slot);if(ph==null)return;Object settings=XposedHelpers.callMethod(ph,"getDataEnabledSettings");if((Boolean)XposedHelpers.callMethod(settings,"isUserDataEnabled"))XposedHelpers.callMethod(settings,"setUserDataEnabled",new Class<?>[]{boolean.class,boolean.class},false,false);}});}log("Wi-Fi connected: mobile data disabled");}catch(Throwable e){log("Wi-Fi/data switch: "+e);}finally{monitor.execute(PhoneRuntime::tick);}});
  }catch(Throwable e){log("Wi-Fi observation: "+e);}}
  static int binderInt(int tx,int id,boolean radio)throws Throwable{if(venus14())return modemRadio(id);IBinder binder=(IBinder)XposedHelpers.callStaticMethod(XposedHelpers.findClass("android.os.ServiceManager",loader),"getService","phone");Parcel a=Parcel.obtain(),r=Parcel.obtain();try{a.writeInterfaceToken("com.android.internal.telephony.ITelephony");a.writeInt(id);if(radio){a.writeString("com.android.phone");a.writeString("simcontrol");}if(!binder.transact(tx,a,r,0))throw new IllegalStateException();r.readException();return r.readInt();}finally{a.recycle();r.recycle();}}
- static void onPhone(int s,Runnable r)throws Exception{Object p=phone(s);if(p==null)throw new IllegalStateException("电话服务未就绪");Handler h=p instanceof Handler?(Handler)p:main;CountDownLatch latch=new CountDownLatch(1);final Throwable[] error={null};java.util.concurrent.atomic.AtomicBoolean pending=new java.util.concurrent.atomic.AtomicBoolean(true);h.post(()->{try{if(!pending.getAndSet(false))return;internal.set(true);r.run();}catch(Throwable e){error[0]=e;}finally{internal.remove();latch.countDown();}});if(!latch.await(10,TimeUnit.SECONDS)){pending.set(false);throw new IllegalStateException("电话线程响应超时");}if(error[0]!=null)throw new IllegalStateException(error[0]);}
+ static void onPhone(int s,Runnable r)throws Exception{
+  Object p=phone(s);if(p==null)throw new IllegalStateException("电话服务未就绪");
+  Handler h=p instanceof Handler?(Handler)p:main;
+  CountDownLatch latch=new CountDownLatch(1);final Throwable[] error={null};
+  java.util.concurrent.atomic.AtomicBoolean pending=new java.util.concurrent.atomic.AtomicBoolean(true);
+  h.post(()->{
+   try(PhoneCallScope.Token ignored=internal.enter()){if(pending.getAndSet(false))r.run();}
+   catch(Throwable e){error[0]=e;}finally{latch.countDown();}
+  });
+  if(!latch.await(10,TimeUnit.SECONDS)){pending.set(false);throw new IllegalStateException("电话线程响应超时");}
+  if(error[0]!=null)throw new IllegalStateException(error[0]);
+ }
  private static boolean userDataEnabled(int subId){try{return Boolean.TRUE.equals(telephonyCall("isUserDataEnabled",subId));}catch(Throwable e){throw new IllegalStateException(e);}}
  private static void setUserDataForSlot(int s,boolean on){if(venus14()){int subId=subscriptionId(s);if(subId<0)return;try{telephonyCall("setDataEnabledForReason",subId,0,on,"com.android.phone");}catch(Throwable e){throw new IllegalStateException(e);}}else{Object p=phone(s),settings=XposedHelpers.callMethod(p,"getDataEnabledSettings");XposedHelpers.callMethod(settings,"setUserDataEnabled",new Class<?>[]{boolean.class,boolean.class},on,false);}}
  private static void setWfcDirect(int s,boolean on){if(venus14()){int subId=subscriptionId(s);if(subId<0){if(on)throw new IllegalStateException("SIM 服务未就绪");return;}try{telephonyCall("setVoWiFiSettingEnabled",subId,on);}catch(Throwable e){throw new IllegalStateException(e);}}else XposedHelpers.callMethod(ims(s),"setWfcSetting",on);}
@@ -156,8 +170,16 @@ final class PhoneRuntime {
  private static void protectCurrent(int mask){protect(mask,"保护条件已触发",1,0);}
  private static void protectWifiLoss(long lostNetwork){protect(3,"Wi-Fi 已断开",2,lostNetwork);}
  private static void checkReconnect(Bundle cmd,int slot,long hal,int imsPid)throws Exception{
+  checkReconnect(cmd,slot,hal,imsPid,true);
+ }
+ private static void checkReconnect(Bundle cmd,int slot,long hal,int imsPid,boolean requireWifi)throws Exception{
   Bundle b=Contract.call(context,"snapshot",null);String k=Contract.k(slot,"");
-  if(cmd.getLong("epoch")!=b.getLong("epoch")||b.getBoolean("override")||!b.getBoolean("enabled")||!Contract.bound(b,slot)||!cmd.getString("identity","").equals(b.getString(k+"identity",""))||!b.getBoolean(k+"intent")||!b.getBoolean(k+"wfc")||b.getInt("imsPid",-1)!=imsPid||b.getLong(k+"imsHalEpoch",-1)!=hal||SystemClock.elapsedRealtime()-b.getLong("phoneTime",0)>5000||!context.getSystemService(WifiManager.class).isWifiEnabled())throw new IllegalStateException("Wi-Fi 重连已取消");
+  if(cmd.getLong("epoch")!=b.getLong("epoch")||b.getBoolean("override")||!b.getBoolean("enabled")||!Contract.bound(b,slot)||!cmd.getString("identity","").equals(b.getString(k+"identity",""))||!b.getBoolean(k+"intent")||!b.getBoolean(k+"wfc")||b.getInt("imsPid",-1)!=imsPid||b.getLong(k+"imsHalEpoch",-1)!=hal||SystemClock.elapsedRealtime()-b.getLong("phoneTime",0)>5000)throw new IllegalStateException("Wi-Fi 重连已取消");
+  if(requireWifi){
+   if(!context.getSystemService(WifiManager.class).isWifiEnabled())throw new IllegalStateException("Wi-Fi 已关闭");
+  }else if(!Contract.reconnecting(b)||cmd.getLong("nonce")!=b.getLong("wifiReconnectToken",-1)||!b.getBoolean("airplane")||b.getInt("s0.radio",-1)!=0||b.getInt("s1.subId",-1)>=0){
+   throw new IllegalStateException("飞行模式重连条件已变化");
+  }
   for(int index=0;index<2;index++)if(b.getBoolean(Contract.k(index,"wfcUser"))||approved(index)){
    synchronized(dataLock){if(pendingBlocks(b,index)||Policy.blocks(b.getInt(Contract.k(index,"protection"),2),b.getInt(Contract.k(index,"sources"),1<<(1-index)),Contract.dataMask(b),true))throw new IllegalStateException("数据保护条件已触发，停止重连");}
   }
@@ -176,19 +198,21 @@ final class PhoneRuntime {
    long end=SystemClock.elapsedRealtime()+6000;boolean disconnected=false;
    if(cycle){
     if(!wifi.setWifiEnabled(false))throw new IllegalStateException("系统拒绝关闭 Wi-Fi");
-    try{
+    try(AutoCloseable restore=()->{
+     if(!wifi.setWifiEnabled(true))throw new IllegalStateException("请重新打开 Wi-Fi");
+    }){
      while(SystemClock.elapsedRealtime()<end){
-      if(wifi.getWifiState()==WifiManager.WIFI_STATE_DISABLED){
+      checkReconnect(cmd,slot,hal,imsPid,false);
+      if(wifi.getWifiState()==WifiManager.WIFI_STATE_DISABLED&&connectedWifi()==0){
        disconnected=true;
-       Thread.sleep(5500);
        break;
       }
       Thread.sleep(150);
      }
-    }finally{
-     if(!wifi.setWifiEnabled(true))throw new IllegalStateException("请重新打开 Wi-Fi");
     }
-    while(!wifi.isWifiEnabled()&&SystemClock.elapsedRealtime()<leaseUntil[0]-8000)Thread.sleep(200);
+    while(!wifi.isWifiEnabled()&&SystemClock.elapsedRealtime()<leaseUntil[0]-8000){
+     checkReconnect(cmd,slot,hal,imsPid,false);Thread.sleep(200);
+    }
     log("Venus airplane Wi-Fi cycle disabled="+disconnected+" enabled="+wifi.isWifiEnabled());
    }else{
     if(!wifi.disconnect())throw new IllegalStateException("Wi-Fi 断开请求失败");
@@ -216,12 +240,22 @@ final class PhoneRuntime {
   boolean wasOn=Settings.Global.getInt(context.getContentResolver(),"airplane_mode_on",0)==1;
   if(wasOn!=on)XposedHelpers.callMethod(context.getSystemService(ConnectivityManager.class),"setAirplaneMode",on);
   Settings.Global.putInt(context.getContentResolver(),"simcontrol_wifi_only_airplane",wifiOnly?1:0);
-  if(wifiOnly&&!context.getSystemService(WifiManager.class).isWifiEnabled())
-   context.getSystemService(WifiManager.class).setWifiEnabled(true);
+  if(wifiOnly){
+   WifiManager wifi=context.getSystemService(WifiManager.class);
+   if(!wifi.isWifiEnabled())wifi.setWifiEnabled(true);
+   if(!wasOn)for(int delay:new int[]{750,2000,4000})main.postDelayed(()->{
+    try{
+     if(Settings.Global.getInt(context.getContentResolver(),"simcontrol_wifi_only_airplane",0)==1
+        &&Settings.Global.getInt(context.getContentResolver(),"airplane_mode_on",0)==1
+        &&!Contract.reconnecting(Contract.call(context,"snapshot",null))
+        &&wifi.getWifiState()==WifiManager.WIFI_STATE_DISABLED)wifi.setWifiEnabled(true);
+    }catch(Throwable e){log("Wi-Fi after airplane transition: "+e);}
+   },delay);
+  }
  }
  private static void execute(Bundle cmd){Bundle result=new Bundle();result.putLong("nonce",cmd.getLong("nonce"));try{
   config=Contract.call(context,"snapshot",null);String op=cmd.getString("op","");int s=cmd.getInt("slot",-1);if(!op.equals("airplane")&&cmd.getLong("epoch")!=config.getLong("epoch"))throw new IllegalStateException("请求已取消");
-  if(op.equals("airplane")){approvals.set(0);Settings.Global.putInt(context.getContentResolver(),"simcontrol_enabled",1);Settings.Global.putInt(context.getContentResolver(),"simcontrol_radio_mask",0);StringBuilder error=new StringBuilder();for(int i=0;i<2;i++)try{setWfc(i,false);}catch(Exception e){error.append("卡 ").append(i+1).append(" WFC 关闭失败；");}XposedHelpers.callMethod(context.getSystemService(ConnectivityManager.class),"setAirplaneMode",true);if(error.length()>0)throw new IllegalStateException(error.toString());}
+  if(op.equals("airplane")){approvals.set(0);Settings.Global.putInt(context.getContentResolver(),"simcontrol_enabled",1);Settings.Global.putInt(context.getContentResolver(),"simcontrol_radio_mask",0);StringBuilder error=new StringBuilder();for(int i=0;i<2;i++)try{setWfc(i,false);}catch(Exception e){error.append("卡 ").append(i+1).append(" WFC 关闭失败；");}setPlanAirplane(true,false);if(error.length()>0)throw new IllegalStateException(error.toString());}
   else if(op.equals("wifiOnly")&&Contract.VENUS){
    if(s<0||s>1||!Contract.bound(config,s)||!config.getBoolean(Contract.k(s,"intent"))
      ||!config.getBoolean(Contract.k(s,"wfc"))||config.getBoolean("override")
@@ -270,9 +304,12 @@ final class PhoneRuntime {
   loader=l;
   if(venus14()){
    Class<?> pim=XposedHelpers.findClass("com.android.phone.PhoneInterfaceManager",l);
-   XposedBridge.hookAllMethods(pim,"setDataEnabledForReason",new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{
-    if(p.args==null||p.args.length<3||!(p.args[0] instanceof Integer)||!(p.args[1] instanceof Integer)||!(p.args[2] instanceof Boolean)||(Integer)p.args[1]!=0)return;
-    beforeDataChange(p,slotForSubscriptionId((Integer)p.args[0]),(Boolean)p.args[2]);
+   // PhoneInterfaceManager has already checked Binder permissions and package ownership here.
+   Class<?> settings=XposedHelpers.findClass("com.android.internal.telephony.data.DataSettingsManager",l);
+   XposedHelpers.findAndHookMethod(settings,"setDataEnabled",int.class,boolean.class,String.class,new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{
+    if(internalPhoneCall()||(Integer)p.args[0]!=TelephonyManager.DATA_ENABLED_REASON_USER)return;
+    Object ph=XposedHelpers.getObjectField(p.thisObject,"mPhone");
+    beforeDataChange(p,(Integer)XposedHelpers.callMethod(ph,"getPhoneId"),(Boolean)p.args[1]);
    }});
    installAndroid14WfcGates(pim);
   }else{
@@ -302,7 +339,7 @@ final class PhoneRuntime {
    protect(mask,"卡 "+(source+1)+" 数据开启，VoWiFi 已关闭");long end=SystemClock.elapsedRealtime()+25000;boolean off=false;
    while(SystemClock.elapsedRealtime()<end){
     synchronized(dataLock){if(dataGeneration[source]!=generation)return;}
-    off=true;for(int s=0;s<2;s++)if((mask&(1<<s))!=0){internal.set(true);try{if(wfcEnabledByUser(s)||(Boolean)XposedHelpers.callMethod(phone(s),"isWifiCallingEnabled"))off=false;}finally{internal.remove();}}
+    off=true;for(int s=0;s<2;s++)if((mask&(1<<s))!=0){try(PhoneCallScope.Token ignored=internal.enter()){if(wfcEnabledByUser(s)||(Boolean)XposedHelpers.callMethod(phone(s),"isWifiCallingEnabled"))off=false;}}
     if(off)break;Thread.sleep(250);
    }
    if(!off)throw new IllegalStateException("VoWiFi 尚未关闭，数据请求未执行");
@@ -315,7 +352,7 @@ final class PhoneRuntime {
  }
  private static void installAndroid14WfcGates(Class<?> pim){
   XposedBridge.hookAllMethods(pim,"isVoWiFiSettingEnabled",new XC_MethodHook(){@Override protected void afterHookedMethod(MethodHookParam p)throws Throwable{
-   if(internalPhoneCall()||p.args==null||p.args.length<1||!(p.args[0] instanceof Integer))return;
+   if(internalPhoneCall()||p.hasThrowable()||p.args==null||p.args.length<1||!(p.args[0] instanceof Integer))return;
    if(context==null||(!active()&&Settings.Global.getInt(context.getContentResolver(),"simcontrol_enabled",0)!=1))return;
    int s=slotForSubscriptionId((Integer)p.args[0]);if(s>=0&&(!approved(s)||config.getBoolean("override")||!config.getBoolean(Contract.k(s,"wfc"))))p.setResult(false);
   }});
@@ -330,14 +367,14 @@ final class PhoneRuntime {
   Class<?> im=XposedHelpers.findClass("com.android.ims.ImsManager",l);
   XposedHelpers.findAndHookMethod(im,"setWfcNonPersistent",boolean.class,int.class,new XC_MethodHook(){
    @Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{
-    if(Boolean.TRUE.equals(internal.get())||!Boolean.TRUE.equals(p.args[0]))return;
+    if(internalPhoneCall()||!Boolean.TRUE.equals(p.args[0]))return;
     Context c=(Context)XposedHelpers.getObjectField(p.thisObject,"mContext");if(!active()&&Settings.Global.getInt(c.getContentResolver(),"simcontrol_enabled",0)!=1)return;
     int s=(Integer)XposedHelpers.getObjectField(p.thisObject,"mPhoneId");if(s>=0&&s<2&&!approved(s))p.args[0]=false;
    }
   });
   XposedBridge.hookAllMethods(im,"changeMmTelCapability",new XC_MethodHook(){
    @Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{
-    if(Boolean.TRUE.equals(internal.get()))return;
+    if(internalPhoneCall())return;
     Context c=(Context)XposedHelpers.getObjectField(p.thisObject,"mContext");if(!active()&&Settings.Global.getInt(c.getContentResolver(),"simcontrol_enabled",0)!=1)return;
     int s=(Integer)XposedHelpers.getObjectField(p.thisObject,"mPhoneId");if(s<0||s>1||approved(s))return;
     if(p.args.length==3&&p.args[1] instanceof Integer&&((Integer)p.args[1])==1&&Boolean.TRUE.equals(p.args[2]))p.args[2]=false;
@@ -349,8 +386,8 @@ final class PhoneRuntime {
     }
    }
   });
-  XposedHelpers.findAndHookMethod(im,"isWfcEnabledByUser",new XC_MethodHook(){@Override protected void afterHookedMethod(MethodHookParam p)throws Throwable{if(Boolean.TRUE.equals(internal.get()))return;Context c=(Context)XposedHelpers.getObjectField(p.thisObject,"mContext");if(!active()&&Settings.Global.getInt(c.getContentResolver(),"simcontrol_enabled",0)!=1)return;int s=(Integer)XposedHelpers.getObjectField(p.thisObject,"mPhoneId");if(s>=0&&s<2&&(!approved(s)||config.getBoolean("override")||!config.getBoolean(Contract.k(s,"wfc"))))p.setResult(false);}});
-  if(!venus14())XposedHelpers.findAndHookMethod(im,"setWfcSetting",boolean.class,new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{if(Boolean.TRUE.equals(internal.get())||context==null||!active())return;int s=(Integer)XposedHelpers.getObjectField(p.thisObject,"mPhoneId");if(s<0||s>1)return;Bundle event=new Bundle();event.putInt("slot",s);boolean on=(Boolean)p.args[0];event.putBoolean("close",!on);deny(s);if(on)p.setResult(null);controls.execute(()->{try{Contract.call(context,"external",event);}catch(Throwable e){log("External WFC: "+e);}});}});
+  XposedHelpers.findAndHookMethod(im,"isWfcEnabledByUser",new XC_MethodHook(){@Override protected void afterHookedMethod(MethodHookParam p)throws Throwable{if(internalPhoneCall())return;Context c=(Context)XposedHelpers.getObjectField(p.thisObject,"mContext");if(!active()&&Settings.Global.getInt(c.getContentResolver(),"simcontrol_enabled",0)!=1)return;int s=(Integer)XposedHelpers.getObjectField(p.thisObject,"mPhoneId");if(s>=0&&s<2&&(!approved(s)||config.getBoolean("override")||!config.getBoolean(Contract.k(s,"wfc"))))p.setResult(false);}});
+  if(!venus14())XposedHelpers.findAndHookMethod(im,"setWfcSetting",boolean.class,new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p)throws Throwable{if(internalPhoneCall()||context==null||!active())return;int s=(Integer)XposedHelpers.getObjectField(p.thisObject,"mPhoneId");if(s<0||s>1)return;Bundle event=new Bundle();event.putInt("slot",s);boolean on=(Boolean)p.args[0];event.putBoolean("close",!on);deny(s);if(on)p.setResult(null);controls.execute(()->{try{Contract.call(context,"external",event);}catch(Throwable e){log("External WFC: "+e);}});}});
  }
  static void installCountry(ClassLoader l){
   loader=l;
@@ -392,7 +429,6 @@ final class PhoneRuntime {
     simCountry=cfg.getString(k+"simCountry","");
    }
    String propSim=simCountry.isEmpty()?propSimCountry(s,l):"";
-   if(Contract.VENUS)return CountryPolicy.resolveNetworkCountry(fix,mode,enabled,radioOff,"","",simCountry,"");
    return CountryPolicy.resolveNetworkCountry(fix,mode,enabled,radioOff,netOverride,vfcCountry,propSim.isEmpty()?simCountry:propSim,cached);
   }catch(Throwable e){return "";}
  }
@@ -408,8 +444,9 @@ final class PhoneRuntime {
     if(Settings.Global.getInt(cr,"simcontrol_net_mode_"+s,-1)!=mode){Settings.Global.putInt(cr,"simcontrol_net_mode_"+s,mode);changed=true;}
     String cached=nz(Settings.Global.getString(cr,"simcontrol_net_iso_"+s));
     String vfc=before.getBoolean(k+"fixCountry",true)?before.getString(k+"country",""):"";
-    String target=CountryPolicy.targetNetworkIso(before.getString(k+"netCountry",""),vfc,reported.getString(k+"simCountry",""),cached);
-    if(Contract.VENUS)target=CountryPolicy.normalize(reported.getString(k+"simCountry",""));
+    String sim=reported.getString(k+"simCountry","");
+    if(sim.isEmpty())sim=propSimCountry(s,loader);
+    String target=CountryPolicy.targetNetworkIso(before.getString(k+"netCountry",""),vfc,sim,cached);
     reported.putString(k+"netCountryTarget",target);
     if(!target.equals(cached)){Settings.Global.putString(cr,"simcontrol_net_iso_"+s,target);changed=true;}
    }

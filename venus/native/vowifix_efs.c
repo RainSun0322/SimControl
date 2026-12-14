@@ -1,3 +1,13 @@
+/*
+ * VoWiFiX EFS tool
+ * Copyright (C) 2026 iniwex
+ * SPDX-License-Identifier: GPL-3.0-only
+ * https://github.com/iniwex5/VoWiFiX/tree/990ba9b046b472ac7941d4a87262ccf15dc20df9/efs-tool
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of version 3 of the GNU General Public License as
+ * published by the Free Software Foundation. See LICENSE for the full text.
+ */
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>

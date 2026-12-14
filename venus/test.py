@@ -13,8 +13,9 @@ def main():
     src = root / 'src/io/github/wificalling/simcontrol'
     classes = ('CountryPolicy CallRepairPolicy CountrySnapshot SmsModel Policy IpAddress '
                'RecoveryState IconPolicy CellStatus StatusComparison SmsActivation '
-               'ImsServiceStatus ReportedProcess WifiReconnectPolicy NetworkSwitchState').split()
-    tests = sorted((root / 'tests').glob('*Test.java'))
+               'ImsServiceStatus ReportedProcess WifiReconnectPolicy NetworkSwitchState '
+               'PhoneCallScope ImsMethods').split()
+    tests = sorted((root / 'tests').glob('*Test.java')) + sorted((root / 'venus/tests').glob('*Test.java'))
     with tempfile.TemporaryDirectory() as out:
         subprocess.run([jdk / 'javac', '--release', '8', '-encoding', 'UTF-8', '-d', out,
                         *(src / (name + '.java') for name in classes), *tests], check=True)

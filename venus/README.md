@@ -1,8 +1,8 @@
 # SimControl 小米 11 版 3.4
 
-适用于 Xiaomi 11（venus）Android 14。实测系统为 HyperOS OS2.0.3.0.UKBMIXM。
+适用于 Xiaomi 11（venus）Android 14。原生地区工具仅放行 HyperOS OS2.0.3.0.UKBMIXM 固件。
 
-[下载正式版 APK 和 SHA-256 校验文件](https://github.com/jung233/SimControl/releases/latest) · [查看自动构建](https://github.com/jung233/SimControl/actions/workflows/venus.yml)
+[查看 venus 版本及校验文件](https://github.com/RainSun0322/SimControl/releases?q=venus-v) · [查看自动构建](https://github.com/RainSun0322/SimControl/actions?query=workflow%3A%22Venus+APK%22+branch%3Avenus)
 
 ## 卡 1 · 单卡触发
 
@@ -58,7 +58,7 @@ adb shell dumpsys activity provider io.github.wificalling.simcontrol.venus/io.gi
 
 ## 自动构建与发布
 
-推送到 `venus` 后，GitHub Actions 运行测试、编译 ARM64 工具和 APK，校验签名和对齐，并将 APK 与校验文件保存到 `venus-apk` 构建产物，保留 14 天。针对 `venus` 的拉取请求只运行测试和编译。
+向 `venus` 推送或提交 PR 后，GitHub Actions 运行测试并从源码编译 ARM64 工具和 APK。配置签名后，推送会生成 `venus-apk` 构建产物，包含签名 APK 与校验文件，保留 14 天。
 
 发布时递增 `venus/AndroidManifest.xml` 中的 `versionCode`，将 `versionName` 设为 `X.Y-venus` 或 `X.Y.Z-venus`，推送到 `venus`。构建通过后，给该提交推送对应的 `venus-vX.Y` 或 `venus-vX.Y.Z` 标签。工作流会核对分支和版本，再创建 GitHub Release。
 
@@ -66,18 +66,18 @@ adb shell dumpsys activity provider io.github.wificalling.simcontrol.venus/io.gi
 
 ```sh
 git tag venus-v3.4
-git push fork refs/tags/venus-v3.4
+git push https://github.com/RainSun0322/SimControl.git refs/tags/venus-v3.4
 ```
 
-签名使用仓库加密凭据 `VENUS_KEYSTORE_BASE64` 和 `VENUS_STORE_PASSWORD`，分别保存 Base64 编码的签名文件和口令。工作流按已安装版本的证书 SHA-256 指纹校验签名。
+在仓库 Secrets 中设置 `VENUS_KEYSTORE_BASE64` 和 `VENUS_STORE_PASSWORD`，分别保存 Base64 编码的签名文件和口令。在 Variables 中设置 `VENUS_CERT_SHA256`，填写对应证书的 SHA-256 指纹。小米 11 版本通过 `venus-v` 标签独立发布，仓库 Latest 入口留给主分支。
 
 ## Windows 构建
 
-使用 JDK 21、Android SDK 34 和本地 Android 调试签名。添加 `--zig "Zig目录/zig.exe"` 可用 Zig 0.13.0 重建 ARM64 地区工具。
+使用 JDK 21、Android SDK 34、Zig 0.13.0 和本地 Android 签名。每次构建都会从源码编译 ARM64 地区工具。
 
 ```powershell
 python venus/test.py --jdk "JDK目录/bin"
-python venus/build.py --jdk "JDK目录/bin" --build-tools "SDK目录/build-tools/35.0.0" --sdk-jar "SDK目录/platforms/android-34/android.jar" --ks "调试签名.jks" --output SimControl-venus-3.4.apk
+python venus/build.py --jdk "JDK目录/bin" --build-tools "SDK目录/build-tools/35.0.0" --sdk-jar "SDK目录/platforms/android-34/android.jar" --zig "Zig目录/zig.exe" --ks "调试签名.jks" --output SimControl-venus-3.4.apk
 ```
 
 小米 11 版基于 [SimControl](https://github.com/RainSun0322/SimControl/tree/e1ebc755405462cce1eb1772f8cb37884b84610f)。地区工具使用 [VoWiFiX 的 DIAG 通信代码](https://github.com/iniwex5/VoWiFiX/blob/990ba9b046b472ac7941d4a87262ccf15dc20df9/efs-tool/vowifix_efs.c)，源码和 GPLv3 许可位于 `venus/native`。

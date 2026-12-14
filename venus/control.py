@@ -22,7 +22,7 @@ args = parser.parse_args()
 adb = ['adb'] + (['-s', args.serial] if args.serial else [])
 
 def shell(command):
-    return subprocess.check_output(adb + ['shell', command], encoding='utf-8', timeout=30).strip()
+    return subprocess.check_output(adb + ['shell', command], encoding='utf-8', errors='replace', timeout=30).strip()
 
 if args.venus:
     if args.slot or args.setting or args.value is not None:
@@ -57,7 +57,16 @@ if not re.fullmatch(r'/data/app/[a-zA-Z0-9_~./=+-]+/base\.apk', path):
 
 def query(params=''):
     command = f"su -c 'CLASSPATH={path} app_process /system/bin {package}.VenusBridge {params}'"
-    data = json.loads(shell(command).splitlines()[-1])
+    output = shell(command)
+    for line in reversed(output.splitlines()):
+        if line.lstrip().startswith('{'):
+            try:
+                data = json.loads(line)
+                break
+            except json.JSONDecodeError:
+                continue
+    else:
+        parser.error('请检查 Root 授权和 VenusBridge 输出')
     if 'error' in data:
         parser.error(data['error'])
     return data

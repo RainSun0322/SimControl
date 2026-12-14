@@ -3,10 +3,11 @@ import android.content.Context;
 import android.os.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 final class Coordinator {
  static final ExecutorService WORK=Executors.newSingleThreadExecutor();
- static volatile boolean busy;
+ static final AtomicBoolean busy=new AtomicBoolean();
  interface Progress{void show(String text);}
  private final Context context;private final Progress progress;
  Coordinator(Context c,Progress p){context=c.getApplicationContext();progress=p;}
@@ -15,14 +16,31 @@ final class Coordinator {
  private boolean syncSim,experiment,temporaryDns;
  void venusAttempt(long epoch,boolean force,boolean dns)throws Exception{
   experiment=true;syncSim=force;temporaryDns=dns;
-  prepare(0,epoch,false);
+  try{prepare(0,epoch,false);}
+  finally{experiment=false;syncSim=false;temporaryDns=false;}
  }
- private void checkCountry(long epoch,Bundle initial,String stage)throws Exception{
-  checkSession(0,epoch,initial);
-  Bundle current=state();
+ void restoreVenus(long epoch)throws Exception{
+  experiment=true;syncSim=false;temporaryDns=false;
+  try{
+   checkVenusOffline(epoch);
+   String iso=NativeTools.venusCountry(context,"restore");
+   checkVenusOffline(epoch);
+   phase(0,"卡 1 持久地区已回读 "+iso);
+   query();
+  }finally{experiment=false;syncSim=false;temporaryDns=false;}
+ }
+ private void checkVenusOffline(long epoch)throws Exception{
+  check(epoch);Bundle current=state();
   if(!current.getBoolean("airplane")||current.getInt("s0.radio",-1)!=0||current.getInt("s1.subId",-1)>=0)
    throw new IllegalStateException("等待卡 1 单卡飞行模式 · 飞行="+current.getBoolean("airplane")
        +" · 无线电="+current.getInt("s0.radio",-1)+" · 卡 2="+current.getInt("s1.subId",-1));
+  String nas=NativeTools.servingNetwork(context,0);
+  check(epoch);
+  if(!"已脱网".equals(nas))throw new IllegalStateException("等待基带确认脱网 · "+nas);
+ }
+ private void checkCountry(long epoch,Bundle initial,String stage)throws Exception{
+  checkSession(0,epoch,initial);
+  checkVenusOffline(epoch);
   String before=NativeTools.venusCountry(context,"read");
   checkSession(0,epoch,initial);
   String target=CountryPolicy.normalize(initial.getString("s0.simCountry",""));
@@ -72,7 +90,6 @@ final class Coordinator {
      checkSession(slot,epoch,sampled);
      if(state().getInt(k+"radio",-1)!=0)throw new IllegalStateException("等待本卡蜂窝关闭超时");
      if(experiment){
-      if(!"已脱网".equals(NativeTools.servingNetwork(context,0)))throw new IllegalStateException("等待基带确认脱网");
       if(state().getBoolean("s0.wfcUser")){wfc(0,false,epoch);Thread.sleep(1500);}
       checkCountry(epoch,sampled,"before-wfc");
      }

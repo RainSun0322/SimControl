@@ -17,11 +17,24 @@ public final class VenusDns {
         if(!"venus".equals(Build.DEVICE)||Build.VERSION.SDK_INT!=34||args.length!=1)throw new IllegalArgumentException();
         String cm="android.net.IConnectivityManager";
         Object conn=binder("connectivity",cm);
-        Network net=(Network)Class.forName(cm).getMethod("getActiveNetwork").invoke(conn);
-        LinkProperties lp=(LinkProperties)Class.forName(cm).getMethod("getLinkProperties",Network.class).invoke(conn,net);
-        if(lp==null||!"wlan0".equals(lp.getInterfaceName())||lp.isPrivateDnsActive()||
+        Network net=null;
+        LinkProperties lp=null;
+        java.lang.reflect.Method getLinkProperties=Class.forName(cm).getMethod("getLinkProperties",Network.class);
+        Network[] networks=(Network[])Class.forName(cm).getMethod("getAllNetworks").invoke(conn);
+        for(Network candidate:networks){
+            LinkProperties candidateProperties=(LinkProperties)getLinkProperties.invoke(conn,candidate);
+            if(candidateProperties!=null&&"wlan0".equals(candidateProperties.getInterfaceName())){
+                net=candidate;
+                lp=candidateProperties;
+                break;
+            }
+        }
+        if(net==null||lp==null||lp.isPrivateDnsActive()||
             lp.getPrivateDnsServerName()!=null||!lp.getDnsServers().isEmpty())throw new IllegalStateException("仅适用于当前 Wi-Fi 缺少 DNS 的情况");
-        int id=Integer.parseInt(net.toString());
+        int id;
+        try { id=(Integer)Network.class.getMethod("getNetId").invoke(net); }
+        catch (NoSuchMethodException missing) { id=Network.class.getField("netId").getInt(net); }
+        if(id<=0)throw new IllegalStateException("Wi-Fi 网络编号无效");
         if(!args[0].equals("test"))throw new IllegalArgumentException();
         Class<?> type=Class.forName("android.net.connectivity.android.net.ResolverParamsParcel");
         Object p=type.newInstance();

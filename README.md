@@ -1,11 +1,5 @@
 # SimControl — 双卡网络、VoWiFi 与号码归属地管理模块
 
-## 小米 11（venus）
-
-小米 11 的 HyperOS 2 / Android 14 适配位于社区维护的 [venus 分支](https://github.com/jung233/SimControl/tree/venus)。支持按卡管理蜂窝与 Wi-Fi 通话、跟随 SIM 归属地区、卡 1 单卡触发 VoWiFi 和查看 IMS 注册状态。详情见[安装与使用说明](https://github.com/jung233/SimControl/blob/venus/venus/README.md)。
-
-## Redmi K20 Pro（raphael）
-
 **SimControl**（包名：`io.github.wificalling.simcontrol`）是一个运行在 **Android 11 + LSPosed + Magisk Root** 环境下的双卡网络控制与高通基带/IMS 编排模块。它提供按卡槽独立控制蜂窝射频（Radio Power）与 Wi-Fi 通话（VoWiFi）、VoWiFi 受控激活与基带国家码/IMS 短信能力同步、移动数据与断网保护及自动恢复、**方案 A 网络国家码持久修正与历史通话记录归属地修复**，以及实时状态核验与诊断导出。
 
 ---

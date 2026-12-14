@@ -5,6 +5,31 @@
 #undef main
 #include <sys/wait.h>
 
+#ifndef VC_OPENAT
+#define VC_OPENAT openat
+#endif
+#ifndef VC_READ
+#define VC_READ read
+#endif
+#ifndef VC_WRITE
+#define VC_WRITE write
+#endif
+#ifndef VC_PREAD
+#define VC_PREAD pread
+#endif
+#ifndef VC_FSYNC
+#define VC_FSYNC fsync
+#endif
+#ifndef VC_CLOSE
+#define VC_CLOSE close
+#endif
+#ifndef VC_LINKAT
+#define VC_LINKAT linkat
+#endif
+#ifndef VC_UNLINKAT
+#define VC_UNLINKAT unlinkat
+#endif
+
 static const char sip[] = "/nv/item_files/ims/ims_sip_config";
 static const char sip_second[] = "/nv/item_files/ims/ims_sip_config_Subscription01";
 static const char dir[] = "/data/adb/simcontrol-venus";
@@ -18,7 +43,9 @@ static int field_valid(const uint8_t *s) {
     return (iso_pair(s) || (!s[0] && !s[1])) && !memcmp(s+2,(uint8_t[8]){0},8);
 }
 
-static int supported(const char *target) {
+static int supported(const char *target, int require_airplane, int require_sim_match) {
+    const char *airplane = require_airplane ? "1" : "0";
+    const char *sim_match = require_sim_match ? "1" : "0";
     pid_t p = fork();
     if (p < 0) return 0;
     if (!p) {
@@ -27,10 +54,10 @@ static int supported(const char *target) {
             "[ \"$(getprop ro.build.version.incremental)\" = OS2.0.3.0.UKBMIXM ] && "
             "[ \"$(sha256sum /vendor/firmware_mnt/image/modem.mdt | cut -d' ' -f1)\" = "
             "5e5f7e02db335b80bac820c4a6c436daea8b17b53460f7b639a713f5fa458de9 ] && "
-            "{ [ -z \"$0\" ] || { [ \"$(getprop gsm.sim.state | cut -d, -f1)\" = LOADED ] && "
-            "[ \"$(getprop gsm.sim.operator.iso-country | cut -d, -f1 | tr a-z A-Z)\" = \"$0\" ] && "
-            "[ \"$(settings get global airplane_mode_on)\" = 1 ]; }; }",
-            target ? target : "", (char *)NULL);
+            "{ [ \"$1\" = 0 ] || [ \"$(settings get global airplane_mode_on)\" = 1 ]; } && "
+            "{ [ \"$2\" = 0 ] || { [ \"$(getprop gsm.sim.state | cut -d, -f1)\" = LOADED ] && "
+            "[ \"$(getprop gsm.sim.operator.iso-country | cut -d, -f1 | tr a-z A-Z)\" = \"$0\" ]; }; }",
+            target ? target : "", airplane, sim_match, (char *)NULL);
         _exit(127);
     }
     int status;
@@ -50,31 +77,145 @@ static int snapshot(diag_ctx_t *c, uint8_t *out) {
     return snapshot_file(c,sip,out);
 }
 
+static int write_all_fd(int fd, const uint8_t *data, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = VC_WRITE(fd,data+done,len-done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        done += (size_t)n;
+    }
+    return 1;
+}
+
+static int read_exact_fd(int fd, uint8_t *data, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = VC_READ(fd,data+done,len-done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        done += (size_t)n;
+    }
+    return 1;
+}
+
+static int read_exact_at(int fd, uint8_t *data, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = VC_PREAD(fd,data+done,len-done,(off_t)done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        done += (size_t)n;
+    }
+    return 1;
+}
+
+static int unlink_temp_at(int d, const char *name) {
+    for (int attempt=0; attempt<3; ++attempt) {
+        if (!VC_UNLINKAT(d,name,0) || errno == ENOENT) return 1;
+        if (errno != EINTR) return 0;
+    }
+    return 0;
+}
+
+/* Return 1 for commit, 0 when the destination already exists, and -1 on error. */
+static int create_backup_at(int d, const char *name, const uint8_t *data) {
+    static unsigned long serial;
+    char temp[192];
+    struct stat st;
+    uid_t owner = geteuid();
+    int fd = -1, have_temp = 0, result = -1;
+
+    for (int attempt=0; attempt<32; ++attempt) {
+        unsigned long id = ++serial;
+        int n = snprintf(temp,sizeof(temp),".%s.tmp.%ld.%lu",name,(long)getpid(),id);
+        if (n < 0 || (size_t)n >= sizeof(temp)) return -1;
+        fd = VC_OPENAT(d,temp,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+        if (fd >= 0) { have_temp=1; break; }
+        if (errno != EEXIST) return -1;
+    }
+    if (fd < 0) return -1;
+
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid!=owner || (st.st_mode&077) ||
+        !write_all_fd(fd,data,SIZE) || fstat(fd,&st) || st.st_size!=SIZE ||
+        st.st_uid!=owner || (st.st_mode&077) || VC_FSYNC(fd)) goto done;
+
+    uint8_t check[SIZE];
+    if (!read_exact_at(fd,check,SIZE) || memcmp(check,data,SIZE)) goto done;
+    {
+        int close_result = VC_CLOSE(fd);
+        fd = -1;
+        if (close_result) goto done;
+    }
+
+    if (VC_LINKAT(d,temp,d,name,0)) {
+        if (errno == EEXIST) result = 0;
+        goto done;
+    }
+    if (VC_FSYNC(d)) goto done;
+    if (!unlink_temp_at(d,temp)) goto done;
+    have_temp = 0;
+    if (VC_FSYNC(d)) goto done;
+    result = 1;
+
+done:
+    if (fd >= 0) {
+        int close_result = VC_CLOSE(fd);
+        fd = -1;
+        if (close_result) result = -1;
+    }
+    if (have_temp) {
+        if (unlink_temp_at(d,temp)) {
+            have_temp = 0;
+            /* Persist cleanup, and retry a directory flush after a transient failure. */
+            (void)VC_FSYNC(d);
+        } else {
+            result = -1;
+        }
+    }
+    return result;
+}
+
+static int backup_at(int d, const char *name, const uint8_t *data, int create,
+                     uint8_t *saved) {
+    struct stat st;
+    uid_t owner = geteuid();
+    int created = 0;
+    if (create) {
+        int cr = create_backup_at(d,name,data);
+        if (cr < 0) return 0;
+        created = cr == 1;
+    }
+
+    int fd = VC_OPENAT(d,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0);
+    if (fd < 0) return 0;
+    uint8_t old[SIZE], extra;
+    int valid = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==owner &&
+        !(st.st_mode&077) && st.st_size==SIZE && read_exact_fd(fd,old,SIZE);
+    if (valid) {
+        ssize_t n;
+        do { n=VC_READ(fd,&extra,1); } while (n<0 && errno==EINTR);
+        valid = n==0 && field_valid(old+ISO);
+    }
+    int close_ok = VC_CLOSE(fd)==0;
+    if (!close_ok || !valid || (created && memcmp(old,data,SIZE))) return 0;
+    memcpy(saved,old+ISO,2);
+    return 1;
+}
+
 static int backup(const uint8_t *data, int create, uint8_t *saved) {
     struct stat st;
     if (mkdir(dir,0700) && errno != EEXIST) return 0;
-    int d = open(dir,O_DIRECTORY|O_NOFOLLOW|O_RDONLY);
-    if (d < 0 || fstat(d,&st) || st.st_uid || (st.st_mode & 077)) return 0;
-    const char *name = "sip0-OS2.0.3.0.UKBMIXM.bin";
-    int created = 0;
-    if (create) {
-        int fd = openat(d,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
-        if (fd >= 0) {
-            int ok = write(fd,data,SIZE)==SIZE && !fsync(fd);
-            if (close(fd) || !ok || fsync(d)) return 0;
-            created=1;
-        } else if (errno != EEXIST) return 0;
+    int d = open(dir,O_DIRECTORY|O_NOFOLLOW|O_RDONLY|O_CLOEXEC);
+    if (d < 0) return 0;
+    if (fstat(d,&st) || !S_ISDIR(st.st_mode) || st.st_uid!=geteuid() || (st.st_mode&077)) {
+        close(d);
+        return 0;
     }
-    uint8_t old[SIZE];
-    int fd = openat(d,name,O_RDONLY|O_NOFOLLOW);
-    close(d);
-    if (fd < 0) return 0;
-    int valid = !fstat(fd,&st) && S_ISREG(st.st_mode) && !st.st_uid && !(st.st_mode & 077)
-        && st.st_size==SIZE && read(fd,old,SIZE)==SIZE && field_valid(old+ISO);
-    close(fd);
-    if(created && (!valid || memcmp(old,data,SIZE))) return 0;
-    if(valid)memcpy(saved,old+ISO,2);
-    return valid;
+    const char *name = "sip0-OS2.0.3.0.UKBMIXM.bin";
+    int ok = backup_at(d,name,data,create,saved);
+    int close_ok = close(d)==0;
+    return ok && close_ok;
 }
 
 static int put_iso(diag_ctx_t *c, const uint8_t *iso) {
@@ -97,6 +238,33 @@ static const char *display(const uint8_t *s) {
     return s[0] ? (const char *)s : "--";
 }
 
+/* Keep the whole EFS mutation and its readback/rollback outside the short command deadline. */
+static int write_country(diag_ctx_t *c, const uint8_t *expected,
+                         const uint8_t *original, uint8_t *now) {
+    sig_atomic_t was_critical = g_efs_write_critical;
+    g_efs_write_critical = 1;
+
+    int write_ok = put_iso(c,expected+ISO);
+    int sync_ok = efs_sync(c)==0;
+    g_efs_write_critical = 1;
+    int read_ok = snapshot(c,now);
+    if (write_ok && sync_ok && read_ok && !memcmp(expected,now,SIZE)) {
+        g_efs_write_critical = was_critical;
+        return 1;
+    }
+
+    /* A failed acknowledgement or readback can still follow a partial EFS write. */
+    g_efs_write_critical = 1;
+    int rollback_write_ok = put_iso(c,original+ISO);
+    int rollback_sync_ok = efs_sync(c)==0;
+    g_efs_write_critical = 1;
+    int rollback_read_ok = snapshot(c,now);
+    g_efs_write_critical = was_critical;
+    if (rollback_write_ok && rollback_sync_ok && rollback_read_ok &&
+        !memcmp(original,now,SIZE)) return 0;
+    return -1;
+}
+
 static int operate(diag_ctx_t *c, int action, const char *target) {
     uint8_t orig[SIZE], now[SIZE], expected[SIZE];
     uint8_t saved[2];
@@ -107,21 +275,20 @@ static int operate(diag_ctx_t *c, int action, const char *target) {
         printf("country=%.2s changed=0\n",display(orig+ISO));
         return 0;
     }
-    if (action==1 && (!backup(orig,1,saved) || !supported(target))) return 12;
+    if (action==1 && !backup(orig,1,saved)) return 12;
     if (!snapshot(c,now) || memcmp(orig,now,SIZE)) return 13;
+    char write_target[3] = {(char)goal[0],(char)goal[1],0};
+    if (!supported(action==1 ? write_target : NULL,1,action==1)) return 12;
     memcpy(expected,orig,SIZE);
     memcpy(expected+ISO,goal,2);
-    int ack = put_iso(c,expected+ISO);
-    if (!snapshot(c,now)) return 14;
-    if (!ack || memcmp(expected,now,SIZE)) {
-        if (memcmp(now+ISO,orig+ISO,2) &&
-            (!put_iso(c,orig+ISO) || !snapshot(c,now) || memcmp(now+ISO,orig+ISO,2))) return 15;
-        return 16;
-    }
+    int result = write_country(c,expected,orig,now);
+    if (result < 0) return 15;
+    if (!result) return 16;
     printf("country=%.2s changed=1 verified=1024\n",display(now+ISO));
     return 0;
 }
 
+#ifndef VENUS_COUNTRY_NO_MAIN
 int main(int argc,char **argv) {
     if (argc<2 || geteuid()) return 2;
     if (argc==2 && (!strcmp(argv[1],"nas0") || !strcmp(argv[1],"nas1"))) {
@@ -133,7 +300,7 @@ int main(int argc,char **argv) {
     if (action<0 || argc!=(action==1?3:2)) return 2;
     const char *target=action==1?argv[2]:NULL;
     if(target && (strlen(target)!=2 || !iso_pair((const uint8_t *)target)))return 2;
-    if (!supported(target)) return 3;
+    if (!supported(action==1 ? target : NULL,action==1 || action==2,action==1)) return 3;
     signal(SIGPIPE,SIG_IGN);
     umask(077);
     if (mkdir(dir,0700) && errno!=EEXIST) return 4;
@@ -155,3 +322,4 @@ int main(int argc,char **argv) {
     if (result) fprintf(stderr,"country_error=%d\n",result);
     return result;
 }
+#endif

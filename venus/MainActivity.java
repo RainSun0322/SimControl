@@ -71,11 +71,29 @@ public final class MainActivity extends Activity {
                 String cmd = "CLASSPATH='" + apk.replace("'", "'\\''") +
                         "' app_process /system/bin " + VenusBridge.class.getName() + " " + args;
                 proc = new ProcessBuilder("su","-c",cmd).redirectErrorStream(true).start();
-                if (!proc.waitFor(30, TimeUnit.SECONDS)) throw new IOException("Root 请求超时");
+                java.lang.Process child = proc;
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                FutureTask<String> captured = new FutureTask<>(() -> readOutput(child.getInputStream()));
+                Thread reader = new Thread(captured, "venus-output-reader");
+                reader.setDaemon(true);
+                reader.start();
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0 || !proc.waitFor(remaining, TimeUnit.NANOSECONDS))
+                    throw new IOException("Root 请求超时");
+                remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new IOException("Root 请求超时");
+                String output;
+                try {
+                    output = captured.get(remaining, TimeUnit.NANOSECONDS);
+                } catch (TimeoutException e) {
+                    throw new IOException("Root 请求超时", e);
+                } catch (ExecutionException e) {
+                    throw new IOException("读取 Root 响应失败", e.getCause());
+                }
                 JSONObject data = null;
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
+                try (BufferedReader lines = new BufferedReader(new StringReader(output))) {
                     String line;
-                    while ((line = reader.readLine()) != null)
+                    while ((line = lines.readLine()) != null)
                         if (line.startsWith("{")) data = new JSONObject(line);
                 }
                 if (data == null) throw new IOException("请在 Root 管理器中授权「双卡网络 · 小米 11」后刷新");
@@ -83,8 +101,23 @@ public final class MainActivity extends Activity {
                 ui.post(() -> render(result, result.optString("error",""), !args.isEmpty()));
             } catch (Exception e) {
                 ui.post(() -> render(null, e.getMessage(), false));
-            } finally { if (proc != null) proc.destroy(); }
+            } finally {
+                if (proc != null) {
+                    if (proc.isAlive()) proc.destroyForcibly();
+                    try { proc.getInputStream().close(); } catch (IOException ignored) { }
+                }
+            }
         });
+    }
+
+    private String readOutput(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (InputStream stream = input) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = stream.read(buffer)) != -1) output.write(buffer, 0, count);
+        }
+        return output.toString("UTF-8");
     }
 
     private void render(JSONObject data, String error, boolean changed) {
@@ -134,7 +167,7 @@ public final class MainActivity extends Activity {
                 if (busy) return;
                 ui.removeCallbacks(poll);
                 new AlertDialog.Builder(this).setTitle(title + " · " + (on ? "关闭" : "开启") + name)
-                    .setMessage(on && key.equals("radio") ? "关闭蜂窝将中断本卡的蜂窝通话和数据连接。" : "应用到当前卡槽？")
+                    .setMessage("应用到当前卡槽？")
                     .setNegativeButton("取消",null)
                     .setPositiveButton("确定",(d,w) -> request(prefix + key + (on ? " 0" : " 1"))).show();
             });

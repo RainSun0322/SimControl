@@ -12,7 +12,7 @@ public final class CoordinatorService extends Service {
  @Override public void onDestroy(){handler.removeCallbacks(loop);super.onDestroy();}
  @Override public IBinder onBind(Intent i){return null;}
  private void evaluate(){
-  if(Coordinator.busy)return;Bundle b;try{b=Contract.call(this,"snapshot",null);}catch(Exception e){return;}if(lastEpoch!=b.getLong("epoch")){lastEpoch=b.getLong("epoch");java.util.Arrays.fill(failed,false);java.util.Arrays.fill(retry,0);java.util.Arrays.fill(attempts,0);}
+  if(Coordinator.busy.get())return;Bundle b;try{b=Contract.call(this,"snapshot",null);}catch(Exception e){return;}if(lastEpoch!=b.getLong("epoch")){lastEpoch=b.getLong("epoch");java.util.Arrays.fill(failed,false);java.util.Arrays.fill(retry,0);java.util.Arrays.fill(attempts,0);}
   boolean tasks=false;long now=SystemClock.elapsedRealtime();long n=b.getLong("networkId",0);if(n!=network){network=n;stable=now;retry[0]=retry[1]=0;}
   for(int s=0;s<2;s++){String k=Contract.k(s,"");if(!b.getBoolean("enabled")||b.getBoolean("override")||!b.getBoolean(k+"intent")||!b.getBoolean(k+"wfc")||!Contract.bound(b,s))continue;
    boolean applied=Contract.VENUS&&b.getInt(k+"radio",-1)==0;
@@ -20,11 +20,11 @@ public final class CoordinatorService extends Service {
      (applied||completedHal[s]==b.getLong(k+"imsHalEpoch")&&completedPid[s]==b.getInt("phonePid")))continue;
    tasks=true;if(!b.getBoolean("wifi")||!RecoveryState.stable(now,stable)||Contract.blocked(b,s)||failed[s]||now<retry[s])continue;
    if(b.getBoolean(k+"paused")&&b.getInt(k+"recovery",0)==0)continue;
-   final int slot=s;final long epoch=b.getLong("epoch");final boolean paused=b.getBoolean(k+"paused");Coordinator.busy=true;
-   Coordinator.WORK.execute(()->{Coordinator c=new Coordinator(this,text->{});try{
+   final int slot=s;final long epoch=b.getLong("epoch");final boolean paused=b.getBoolean(k+"paused");if(!Coordinator.busy.compareAndSet(false,true))return;
+   try{Coordinator.WORK.execute(()->{Coordinator c=new Coordinator(this,text->{});try{
     Bundle fresh=c.state();if(paused)c.verifyRestore(slot,fresh);c.prepare(slot,epoch,true);fresh=c.state();completedHal[slot]=fresh.getLong(Contract.k(slot,"imsHalEpoch"));completedPid[slot]=fresh.getInt("phonePid");attempts[slot]=0;
    }catch(Exception e){String msg=e.getMessage()==null?e.toString():e.getMessage();Bundle report=new Bundle();report.putString(Contract.k(slot,"phase"),msg);Contract.call(this,"report",report);if(msg.contains("国家码")||msg.contains("IMS 能力")||msg.contains("重新确认")||msg.contains("固件"))failed[slot]=true;else retry[slot]=SystemClock.elapsedRealtime()+RecoveryState.retry(attempts[slot]++);}
-   finally{Coordinator.busy=false;}});return;
+   finally{Coordinator.busy.set(false);}});}catch(RuntimeException failure){Coordinator.busy.set(false);retry[slot]=SystemClock.elapsedRealtime()+RecoveryState.retry(attempts[slot]++);}return;
   }
   if(!tasks){stopForeground(true);stopSelf();}
  }

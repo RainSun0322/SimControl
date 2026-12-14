@@ -3,8 +3,8 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
 public final class Contract {
-    public static final boolean VENUS="venus".equals(android.os.Build.DEVICE) && android.os.Build.VERSION.SDK_INT==34;
-    public static final String PACKAGE="io.github.wificalling.simcontrol"+(VENUS?".venus":"");
+    public static final String PACKAGE=BuildTarget.PACKAGE;
+    public static final boolean VENUS=PACKAGE.endsWith(".venus") && "venus".equals(android.os.Build.DEVICE) && android.os.Build.VERSION.SDK_INT==34;
     public static final Uri URI=Uri.parse("content://"+PACKAGE+".config");
     public static final Uri CHANGED=Uri.withAppendedPath(URI,"state");
     public static final String IMS="org.codeaurora.ims";

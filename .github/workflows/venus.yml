@@ -15,6 +15,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,17 +52,29 @@ jobs:
         run: |
           set -euo pipefail
           python3 venus/test.py --jdk "$JAVA_HOME/bin"
+          cc -std=gnu11 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            venus/native/tests/test_backup.c -o "$RUNNER_TEMP/test-backup"
+          "$RUNNER_TEMP/test-backup"
           python3 venus/build.py --jdk "$JAVA_HOME/bin" --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --sdk-jar "$ANDROID_HOME/platforms/android-34/android.jar" --zig "$RUNNER_TEMP/zig/ziglang/zig" \
             --unsigned --output "$RUNNER_TEMP/unsigned.apk"
 
       - name: Sign and verify the Venus APK
+        id: sign
         if: github.event_name == 'push'
         env:
           VENUS_KEYSTORE_BASE64: ${{ secrets.VENUS_KEYSTORE_BASE64 }}
           VENUS_STORE_PASSWORD: ${{ secrets.VENUS_STORE_PASSWORD }}
+          VENUS_CERT_SHA256: ${{ vars.VENUS_CERT_SHA256 }}
         run: |
           set -euo pipefail
+          if [[ -z "$VENUS_KEYSTORE_BASE64" || -z "$VENUS_STORE_PASSWORD" || -z "$VENUS_CERT_SHA256" ]]; then
+            echo "::notice::Unsigned build complete. Configure Venus signing to enable distribution."
+            exit 0
+          fi
+          expected="${VENUS_CERT_SHA256,,}"
+          expected="${expected//:/}"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid VENUS_CERT_SHA256"; exit 1; }
           umask 077
           key=$(mktemp "$RUNNER_TEMP/venus.XXXXXXXX")
           trap 'rm -f "$key"' EXIT
@@ -72,12 +86,13 @@ jobs:
             --out "$APK" "$RUNNER_TEMP/unsigned.apk"
           unset VENUS_STORE_PASSWORD
           apksigner verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/certificate.txt"
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 016670d9df98f8a98a0cbd96fa95daef50fca2593bfb2a41e4b7d0170a7c51a1' "$RUNNER_TEMP/certificate.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" "$RUNNER_TEMP/certificate.txt"
           zipalign -c 4 "$APK"
           sha256sum "$APK" > "$APK.sha256"
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        if: steps.sign.outputs.signed == 'true'
         with:
           name: venus-apk
           path: dist/
@@ -85,7 +100,7 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.build.outputs.signed == 'true'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -105,6 +120,6 @@ jobs:
           version="${GITHUB_REF_NAME#venus-v}"
           apk="SimControl-venus-$version.apk"
           sha256sum --check "$apk.sha256"
-          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" --verify-tag \
+          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" --verify-tag --latest=false \
             --repo "$GITHUB_REPOSITORY" --title "SimControl 小米 11 · $version" \
             --notes "适用于小米 11（venus），Android 14。下载 APK 安装，使用同名 .sha256 文件校验。[安装与使用说明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/venus/README.md)"

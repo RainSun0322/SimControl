@@ -12,8 +12,8 @@ final class ImsCountryHook {
  private static volatile Bundle config=new Bundle();private static final ThreadLocal<Boolean> own=new ThreadLocal<>();private static final long[] generations={0,0};
  static void install(ClassLoader l)throws Throwable{
   Class<?> type;try{type=XposedHelpers.findClass("org.codeaurora.ims.ImsSenderRxr",l);}catch(Throwable e){PhoneRuntime.log("IMS sender class unavailable: "+e);return;}
-  try{send=type.getDeclaredMethod("sendGeolocationInfo",double.class,double.class,Address.class,Message.class);}catch(Throwable e){send=null;PhoneRuntime.log("IMS geolocation method unavailable: "+e);}
-  try{type.getDeclaredMethod("getImsRegistrationState",Message.class);type.getDeclaredMethod("queryServiceStatus",Message.class);networkQueryReady=true;}catch(Throwable e){networkQueryReady=false;PhoneRuntime.log("IMS query methods unavailable: "+e);}
+  try{send=ImsMethods.find(type,"sendGeolocationInfo",double.class,double.class,Address.class,Message.class);}catch(Throwable e){send=null;PhoneRuntime.log("IMS geolocation method unavailable: "+e);}
+  try{ImsMethods.find(type,"getImsRegistrationState",Message.class);ImsMethods.find(type,"queryServiceStatus",Message.class);networkQueryReady=true;}catch(Throwable e){networkQueryReady=false;PhoneRuntime.log("IMS query methods unavailable: "+e);}
   try{XposedBridge.hookAllConstructors(type,new XC_MethodHook(){@Override protected void afterHookedMethod(MethodHookParam p){try{
    for(Object a:p.args)if(a instanceof Context){context=((Context)a).getApplicationContext();if(context==null)context=(Context)a;break;}int s=((Number)XposedHelpers.getObjectField(p.thisObject,"mPhoneId")).intValue();if(s<0||s>1)return;
    synchronized(ImsCountryHook.class){if(worker==null){HandlerThread t=new HandlerThread("SimControlCountry");t.start();worker=new Handler(t.getLooper());worker.post(ImsCountryHook::tick);}}final Object sender=p.thisObject;worker.post(()->{senders[s]=sender;generations[s]++;imsCountries[s]="";publish();});

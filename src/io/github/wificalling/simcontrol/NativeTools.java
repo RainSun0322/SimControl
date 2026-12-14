@@ -69,8 +69,17 @@ final class NativeTools {
     static String venusCountry(Context c,String op)throws Exception{
         int slot="read1".equals(op)?1:0;
         Output r=venusTool(c,op);
-        String result=r.text.trim();
-        if(r.code!=0||!result.matches("country=([A-Z]{2}|--) changed=(0|1 verified=1024)"))
+        String result=null;
+        try(BufferedReader lines=new BufferedReader(new StringReader(r.text))){
+            String line;
+            while((line=lines.readLine())!=null){
+                if(line.matches("country=([A-Z]{2}|--) changed=(0|1 verified=1024)")){
+                    if(result!=null)throw new IOException("multiple country results");
+                    result=line;
+                }
+            }
+        }
+        if(r.code!=0||result==null)
             throw new IOException("卡 "+(slot+1)+" 地区校验失败，代码 "+r.code);
         ActivationTrace.write(c,slot,op+" "+result);
         return result.substring(8,10);
