@@ -8,7 +8,27 @@ import java.util.*;
 
 /** Device-protected configuration and ephemeral RPC. Root helpers are never exported. */
 public final class ConfigProvider extends ContentProvider {
+    private static final long DNS_RECONNECT_GRACE_MS=5000;
     private SharedPreferences prefs;
+    @Override public void dump(java.io.FileDescriptor fd,java.io.PrintWriter out,String[] args){
+        if(!self()&&getContext().checkCallingOrSelfPermission(android.Manifest.permission.DUMP)
+                !=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
+        Bundle current;
+        synchronized(this){current=snapshot();}
+        for(String key:Arrays.asList("phonePid","phoneBuild","imsPid","uiPid","radioReady",
+                "gateReady","wifiReconnectReady","imsNetworkQueryReady","enabled","wifi","airplane","venusBusy"))
+            out.println(key+"="+current.get(key));
+        out.println("phoneLive="+StatusViewModel.live(current));
+        for(int s=0;s<2;s++){
+            String k=Contract.k(s,"");
+            out.println(k+"simBound="+!current.getString(k+"identity","").isEmpty());
+            for(String field:Arrays.asList("subId","simCountry","radio","wfcUser","wfcAvailable","imsRegistered",
+                    "imsSender","imsHalEpoch","networkImsKnown","networkImsState","networkImsRat",
+                    "imsSms","imsVoice","imsCountry","netCountryActual","phase","efsSnapshot","efsError",
+                    "networkImsError","cell","wfc","intent","paused","nasState"))
+                out.println(k+field+"="+current.get(k+field));
+        }
+    }
     private final Bundle state=new Bundle();
     private final ArrayDeque<Bundle> phone=new ArrayDeque<>(),ims=new ArrayDeque<>();
     private final Map<String,Bundle> replies=new LinkedHashMap<>();
@@ -20,25 +40,124 @@ public final class ConfigProvider extends ContentProvider {
             byte[] v=new byte[32];new SecureRandom().nextBytes(v);StringBuilder h=new StringBuilder();for(byte x:v)h.append(String.format("%02x",x&255));
             SharedPreferences.Editor e=prefs.edit().putString("salt",h.toString()).putBoolean("enabled",false).putBoolean("override",false);
             for(int s=0;s<2;s++){String k="s"+s+".";e.putBoolean(k+"cell",s==0).putBoolean(k+"wfc",s==1).putInt(k+"protection",2).putInt(k+"sources",1<<(1-s)).putInt(k+"recovery",0).putString(k+"ip4Service",PublicIp.V4).putString(k+"ip6Service",PublicIp.V6);}
+            if(Contract.VENUS)e.putBoolean("s1.cell",true).putBoolean("s1.wfc",false);
             if(!e.commit())throw new IllegalStateException("配置保存失败");
-        }return true;
+        }
+        if(Contract.VENUS){
+            SharedPreferences.Editor edit=prefs.edit();
+            for(int slot=0;slot<2;slot++){
+                String k=Contract.k(slot,"");
+                if(prefs.getBoolean(k+"wfc",false))edit.putBoolean(k+"cell",false);
+                if(prefs.getBoolean("draft."+k+"wfc",false))edit.putBoolean("draft."+k+"cell",false);
+            }
+            commit(edit);
+        }
+        return true;
     }
     private boolean self(){return Binder.getCallingUid()==android.os.Process.myUid();}
     private boolean uid(String pkg){try{return Binder.getCallingUid()==getContext().getPackageManager().getApplicationInfo(pkg,0).uid;}catch(Exception e){return false;}}
     private void trusted(){if(!self()&&!uid("com.android.phone")&&!uid(Contract.IMS)&&!uid("com.android.systemui"))throw new SecurityException("Not a module process");}
     private void own(){if(!self())throw new SecurityException("Only settings app may edit");}
     private void phoneOnly(){if(!uid("com.android.phone"))throw new SecurityException("Phone UID required");}
-    private Bundle snapshot(){Bundle b=new Bundle();for(Map.Entry<String,?> e:prefs.getAll().entrySet())put(b,e.getKey(),e.getValue());if(!b.containsKey("netCountryFix"))b.putBoolean("netCountryFix",true);for(int s=0;s<2;s++){String k=Contract.k(s,"");if(!b.containsKey(k+"netCountryMode"))b.putInt(k+"netCountryMode",CountryPolicy.NET_MODE_AUTO);if(!b.containsKey(k+"netCountry"))b.putString(k+"netCountry","");}b.putAll(state);b.putLong("epoch",epoch);return b;}
+    private Bundle snapshot(){
+        Bundle b=new Bundle();
+        for(Map.Entry<String,?> e:prefs.getAll().entrySet())put(b,e.getKey(),e.getValue());
+        if(!b.containsKey("netCountryFix"))b.putBoolean("netCountryFix",true);
+        b.putAll(state);b.putLong("epoch",epoch);
+        b.putBoolean("venusBusy",Coordinator.busy.get());
+        for(int s=0;s<2;s++){
+            String k=Contract.k(s,"");
+            if(!b.containsKey(k+"netCountryMode"))b.putInt(k+"netCountryMode",CountryPolicy.NET_MODE_AUTO);
+            if(!b.containsKey(k+"netCountry"))b.putString(k+"netCountry","");
+            if(Contract.VENUS){
+                for(String field:Arrays.asList("country","saved.country","pending.country"))
+                    b.putString(k+field,"");
+                b.putBoolean(k+"fixCountry",true);
+                b.putBoolean(k+"saved.fixCountry",true);
+            }
+            if(Contract.VENUS&&b.getInt(k+"subId",-1)>=0){
+                String ack=b.getString(k+"imsCountry","");
+                b.putString(k+"countrySnapshot","IMS 回应："+(ack.isEmpty()?"待确认":ack)
+                        +" · EFS："+b.getString(k+"efsSnapshot","待查询"));
+                b.putLong(k+"snapshotTime",Math.max(b.getLong(k+"efsTime"),b.getLong(k+"networkImsTime")));
+                b.putString(k+"smsSnapshot","IMS 短信："+StatusViewModel.yes(b,k+"imsSms")
+                        +" · 语音："+StatusViewModel.yes(b,k+"imsVoice"));
+            }
+        }
+        return b;
+    }
     static void put(Bundle b,String k,Object v){if(v instanceof String)b.putString(k,(String)v);else if(v instanceof Integer)b.putInt(k,(Integer)v);else if(v instanceof Long)b.putLong(k,(Long)v);else if(v instanceof Boolean)b.putBoolean(k,(Boolean)v);}
     private static void put(SharedPreferences.Editor e,String k,Object v){if(v instanceof String)e.putString(k,(String)v);else if(v instanceof Integer)e.putInt(k,(Integer)v);else if(v instanceof Long)e.putLong(k,(Long)v);else if(v instanceof Boolean)e.putBoolean(k,(Boolean)v);else throw new IllegalArgumentException("Unsupported value");}
     private void changed(){getContext().getContentResolver().notifyChange(Contract.CHANGED,null);}
     private void commit(SharedPreferences.Editor e){if(!e.commit())throw new IllegalStateException("配置保存失败");}
     private void wake(){long id=Binder.clearCallingIdentity();try{getContext().startForegroundService(new Intent(getContext(),CoordinatorService.class).setAction("reconcile"));}catch(Exception e){state.putString("serviceError",e.toString());}finally{Binder.restoreCallingIdentity(id);}}
-    private void cancel(){state.remove("wifiReconnectUntil");epoch++;phone.removeIf(b->!b.getBoolean("closing",false));ims.clear();state.putString("progress","操作已取消");}
+    private void cancel(){state.remove("wifiReconnectUntil");state.remove("dnsUntil");epoch++;phone.removeIf(b->!b.getBoolean("closing",false));ims.clear();state.putString("progress","操作已取消");}
     private static final List<String> CONFIRMED=Arrays.asList("fixCountry","country","acceptedCountry","overwrite","master","home","roaming","keepSms","acceptedSms","confirmedIdentity");
     private void clearPending(SharedPreferences.Editor e,int s){String k=Contract.k(s,"");e.remove(k+"pendingIntent");for(String field:CONFIRMED)e.remove(k+"pending."+field);}
     private void clearIntent(SharedPreferences.Editor e,int s){e.putBoolean(Contract.k(s,"intent"),false).putBoolean(Contract.k(s,"paused"),false);clearPending(e,s);}
     @Override public synchronized Bundle call(String method,String arg,Bundle raw){
+        if(Contract.VENUS&&"venusRelay".equals(method)&&uid("com.qualcomm.qti.cne")){
+            Bundle current=snapshot(),reply=new Bundle();
+            boolean active=StatusViewModel.live(current)&&current.getInt("s0.subId",-1)>=0
+                &&current.getBoolean("enabled")&&!current.getBoolean("override")&&Contract.bound(current,0)
+                &&current.getBoolean("s0.intent")&&current.getBoolean("s0.wfc")
+                &&current.getBoolean("airplane")&&current.getInt("s0.radio",-1)==0
+                &&current.getInt("s1.subId",-1)<0;
+            if(active)reply.putString("iso",CountryPolicy.normalizeLower(current.getString("s0.simCountry")));
+            reply.putBoolean("dns",active&&state.getLong("wifiReconnectEpoch",-1)==epoch
+                &&state.getInt("wifiReconnectPid",-1)==current.getInt("phonePid",-2)
+                &&SystemClock.elapsedRealtime()<state.getLong("dnsUntil",0));
+            return reply;
+        }
+        if(Contract.VENUS&&(self()||Binder.getCallingUid()==0)&&
+                Arrays.asList("retryWifiOnly","syncVenusSim","syncVenusSimDns","restoreVenus").contains(method)){
+            if(!Coordinator.busy.compareAndSet(false,true))throw new IllegalStateException("当前任务执行中");
+            boolean queued=false;
+            try{
+                Bundle now=snapshot(),result=new Bundle();
+                boolean restore=method.equals("restoreVenus"),dns=method.equals("syncVenusSimDns"),force=dns||method.equals("syncVenusSim");
+                if(restore){
+                    if(!StatusViewModel.live(now)||!now.getBoolean("airplane")||now.getInt("s0.radio",-1)!=0
+                            ||now.getInt("s0.subId",-1)<0||now.getInt("s1.subId",-1)>=0||now.getBoolean("override"))
+                        throw new IllegalStateException("恢复地区需要电话服务在线、卡 1 飞行模式下无线电关闭、卡 2 无活动 SIM，且方案处于受控模式");
+                }else{
+                    if(!now.getBoolean("enabled")||now.getBoolean("override")||now.getBoolean("hasDraft")||
+                            !Contract.bound(now,0)||!now.getBoolean("s0.wfc")||now.getBoolean("s0.cell")||
+                            now.getInt("s0.subId",-1)<0||now.getInt("s1.subId",-1)>=0||
+                            !now.getBoolean("wifi")||Contract.blocked(now,0)||!StatusViewModel.live(now))
+                        throw new IllegalStateException("请连接 Wi-Fi，应用卡 1 单卡 Wi-Fi 通话方案");
+                    if(CountryPolicy.normalize(now.getString("s0.simCountry","")).isEmpty())
+                        throw new IllegalStateException("等待卡 1 的 SIM 归属地区");
+                    if(self() && (raw==null || !now.getString("s0.identity","").equals(raw.getString("identity"))))
+                        throw new IllegalStateException("SIM 已变化，请重新确认");
+                    cancel();
+                    commit(prefs.edit().putBoolean("s0.intent",true).putBoolean("s0.paused",false));
+                }
+                long ticket=epoch;
+                Coordinator.WORK.execute(()->{
+                    Coordinator ctl=new Coordinator(getContext(),ignored->{});
+                    try{
+                        if(restore)ctl.restoreVenus(ticket);
+                        else ctl.venusAttempt(ticket,force,dns);
+                    }catch(Exception e){ctl.phase(0,"卡 1 操作结束 · "+e.getMessage());}
+                    finally{Coordinator.busy.set(false);changed();}
+                });
+                queued=true;result.putBoolean("queued",true);changed();return result;
+            }finally{if(!queued)Coordinator.busy.set(false);}
+        }
+        if(Contract.VENUS&&"refreshStatus".equals(method)&&Binder.getCallingUid()==0){
+            Bundle result=new Bundle();
+            boolean acquired=Coordinator.busy.compareAndSet(false,true);
+            result.putBoolean("queued",acquired);
+            if(acquired){
+                try{Coordinator.WORK.execute(()->{
+                    try{new Coordinator(getContext(),ignored->{}).query();}
+                    catch(Exception e){android.util.Log.w("SimControl","IMS query: "+e);}
+                    finally{Coordinator.busy.set(false);}
+                });}catch(RuntimeException failure){Coordinator.busy.set(false);throw failure;}
+            }
+            return result;
+        }
         trusted();Bundle b=raw==null?new Bundle():raw;
         if(method.equals("snapshot"))return snapshot();
         if((method.equals("confirm")||method.equals("activate")||method.equals("overrideClear"))&&b.containsKey("expectedEpoch")){
@@ -49,6 +168,11 @@ public final class ConfigProvider extends ContentProvider {
             for(String key:b.keySet()){
                 if(!key.matches("s[01]\\.(cell|wfc|protection|sources|recovery|ssid|ip|ip4Service|ip6Service)"))throw new IllegalArgumentException("Draft field");
                 put(e,"draft."+key,b.get(key));
+                if(Contract.VENUS&&Boolean.TRUE.equals(b.get(key))){
+                    String prefix="draft."+key.substring(0,3);
+                    if(key.endsWith(".wfc"))e.putBoolean(prefix+"cell",false);
+                    if(key.endsWith(".cell"))e.putBoolean(prefix+"wfc",false);
+                }
             }
             e.putLong("editRevision",prefs.getLong("editRevision",0)+1);e.putBoolean("draft.enabled",true).putBoolean("hasDraft",true);commit(e);changed();return snapshot();
         }
@@ -106,7 +230,7 @@ public final class ConfigProvider extends ContentProvider {
         if(method.equals("snapshotCache")){
             own();if(b.containsKey("cacheEpoch")&&b.getLong("cacheEpoch")!=epoch)throw new IllegalStateException("状态已变化，请重新查询");SharedPreferences.Editor e=prefs.edit();
             for(String key:b.keySet())if(key.startsWith("s0.")||key.startsWith("s1.")){int slot=key.charAt(1)-'0';if(!b.getString("cacheIdentity"+slot,"").equals(state.getString(Contract.k(slot,"identity"),"")))throw new IllegalStateException("SIM 已变化，请重新查询");}
-            for(String key:b.keySet()){if(key.matches("cacheIdentity[01]")||key.equals("cacheEpoch"))continue;if(!key.matches("s[01]\\.(countrySnapshot|smsSnapshot|smsKeySnapshot|snapshotMaster|snapshotHome|snapshotRoaming|snapshotTime|countryRaw|efsSnapshot|countryDynamic|countryStored|countryPresent|countryTime|countryAttempt|countryError|countryHal|countryPid|smsTime|smsAttempt|smsError|smsHal|smsPid|snapshotCached|snapshotSmsPresent|snapshotHomeAll|snapshotRoamingAll|efsTime|efsAttempt|efsError|efsHal|efsPid)"))throw new IllegalArgumentException("Cache field");put(e,key,b.get(key));}commit(e);changed();return Bundle.EMPTY;
+            for(String key:b.keySet()){if(key.matches("cacheIdentity[01]")||key.equals("cacheEpoch"))continue;if(!key.matches("s[01]\\.(nasState|countrySnapshot|smsSnapshot|smsKeySnapshot|snapshotMaster|snapshotHome|snapshotRoaming|snapshotTime|countryRaw|efsSnapshot|countryDynamic|countryStored|countryPresent|countryTime|countryAttempt|countryError|countryHal|countryPid|smsTime|smsAttempt|smsError|smsHal|smsPid|snapshotCached|snapshotSmsPresent|snapshotHomeAll|snapshotRoamingAll|efsTime|efsAttempt|efsError|efsHal|efsPid)"))throw new IllegalArgumentException("Cache field");put(e,key,b.get(key));}commit(e);changed();return Bundle.EMPTY;
         }
         if(method.equals("tile")){
             if(!uid("com.android.systemui"))throw new SecurityException();cancel();SharedPreferences.Editor e=prefs.edit().putBoolean("override",true).putBoolean("enabled",true);for(int s=0;s<2;s++)clearIntent(e,s);commit(e);
@@ -129,10 +253,24 @@ public final class ConfigProvider extends ContentProvider {
             phoneOnly();Bundle current=snapshot();int slot=b.getInt("slot",-1);long ticket=b.getLong("expectedEpoch",-1);
             if(slot<0||slot>1||ticket!=epoch||!current.getBoolean("enabled")||current.getBoolean("override")||!current.getBoolean("wifi")||Contract.reconnecting(current)||!Contract.bound(current,slot)||!current.getBoolean(Contract.k(slot,"intent"))||!current.getBoolean(Contract.k(slot,"wfc"))||!b.getString("identity","").equals(current.getString(Contract.k(slot,"identity"),"")))throw new IllegalStateException("Wi-Fi 重连条件已变化");
             for(int slotIndex=0;slotIndex<2;slotIndex++)if(current.getBoolean(Contract.k(slotIndex,"wfcUser"))&&Contract.blocked(current,slotIndex))throw new IllegalStateException("保护条件已触发");
-            long now=SystemClock.elapsedRealtime();state.putLong("wifiReconnectStart",now);state.putLong("wifiReconnectUntil",now+WifiReconnectPolicy.MAX_MS);state.putLong("wifiReconnectEpoch",epoch);state.putInt("wifiReconnectPid",current.getInt("phonePid",-1));state.putLong("wifiReconnectToken",b.getLong("token"));changed();return snapshot();
+            long now=SystemClock.elapsedRealtime(),until=now+WifiReconnectPolicy.MAX_MS;
+            state.putLong("wifiReconnectStart",now);state.putLong("wifiReconnectUntil",until);
+            state.putLong("wifiReconnectEpoch",epoch);state.putInt("wifiReconnectPid",current.getInt("phonePid",-1));
+            state.putLong("wifiReconnectToken",b.getLong("token"));
+            if(Contract.VENUS&&slot==0&&b.getBoolean("temporaryDns"))state.putLong("dnsUntil",until);
+            else state.remove("dnsUntil");
+            changed();return snapshot();
         }
         if(method.equals("wifiReconnectEnd")){
-            phoneOnly();if(state.getLong("wifiReconnectToken",-1)==b.getLong("token",-2)){state.remove("wifiReconnectUntil");changed();}return snapshot();
+            phoneOnly();
+            if(state.getLong("wifiReconnectToken",-1)==b.getLong("token",-2)){
+                long now=SystemClock.elapsedRealtime();
+                if(b.getBoolean("connected")&&state.containsKey("wifiReconnectUntil")&&now<state.getLong("dnsUntil",0))
+                    state.putLong("dnsUntil",now+DNS_RECONNECT_GRACE_MS);
+                else state.remove("dnsUntil");
+                state.remove("wifiReconnectUntil");changed();
+            }
+            return snapshot();
         }
         if(method.equals("preparationFailed")){
             own();int slot=b.getInt("slot",-1);if(slot<0||slot>1)throw new IllegalArgumentException("slot");String k=Contract.k(slot,"");
@@ -196,7 +334,16 @@ public final class ConfigProvider extends ContentProvider {
         }
         if(method.equals("result")){own();return replies.getOrDefault(Long.toString(b.getLong("nonce")),Bundle.EMPTY);}
         if(method.equals("recovered")){own();int s=b.getInt("slot");commit(prefs.edit().putBoolean(Contract.k(s,"paused"),false));changed();return snapshot();}
-        if(method.equals("wake")){phoneOnly();wake();return Bundle.EMPTY;}
+        if(method.equals("wake")){
+            phoneOnly();
+            if(Contract.VENUS){
+                if(Coordinator.busy.get())return Bundle.EMPTY;
+                Bundle current=snapshot();
+                if(!CoordinatorService.needsRecovery(current,0,false)
+                        &&!CoordinatorService.needsRecovery(current,1,false))return Bundle.EMPTY;
+            }
+            wake();return Bundle.EMPTY;
+        }
         if(method.equals("migrate")){own();if(!prefs.getBoolean("migrated",false)){SharedPreferences.Editor e=prefs.edit().putBoolean("migrated",true).putBoolean("enabled",b.getBoolean("enabled",false));for(String k:b.keySet())if(k.matches("s[01]\\.(cell|wfc|protection|sources)"))put(e,k,b.get(k));commit(e);changed();}return snapshot();}
         throw new IllegalArgumentException("Unknown operation");
     }

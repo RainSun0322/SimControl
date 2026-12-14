@@ -1,6 +1,7 @@
 package io.github.wificalling.simcontrol;
 import android.content.Context;
 import android.os.*;
+import java.lang.reflect.*;
 import java.util.*;
 import de.robv.android.xposed.XposedHelpers;
 /** Read-only HAL queries. No capability bit in the user's plan is used as a network result. */
@@ -29,8 +30,8 @@ final class ImsNetworkQuery {
        request("getImsRegistrationState",2);
       }else{if(state[0]!=num(value,"getState")||rat[0]!=num(value,"getRadioTech"))throw new IllegalStateException("查询期间 IMS 注册发生变化，请刷新");finish(null);}
      }catch(Throwable e){finish(e);}
-    }};XposedHelpers.callMethod(sender,method,callback.obtainMessage(1));
-   }catch(Throwable e){finish(e);}}
+    }};Method request=ImsMethods.find(sender.getClass(),method,Message.class);request.invoke(sender,callback.obtainMessage(1));
+   }catch(InvocationTargetException e){finish(e.getCause()==null?e:e.getCause());}catch(Throwable e){finish(e);}}
   }
   // Invalidate the old result immediately; a failed refresh must not leave a green cached result.
   Contract.call(context,"report",result);Flow flow=new Flow();worker.postDelayed(()->flow.finish(new IllegalStateException("IMS 服务状态查询超时")),20000);flow.request("getImsRegistrationState",0);

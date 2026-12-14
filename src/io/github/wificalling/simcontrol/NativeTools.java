@@ -43,7 +43,52 @@ final class NativeTools {
         String d=raw.contains("DYNAMIC_COUNTRY_NULL")?"动态对象尚未建立":CountrySnapshot.field(raw,"dynamic_country_string",8);
         return new Country(d,CountrySnapshot.field(raw,"stored_country_string",16),display,true);
     }
-    static String efs(Context c,int slot)throws Exception{return CountrySnapshot.efs(run(c,"efs",new String[]{"--read","--request-timeout","5"}).text,slot);}
+    static String servingNetwork(Context c,int slot)throws Exception{
+        if(slot<0||slot>1)throw new IllegalArgumentException("slot");
+        Output r=venusTool(c,"nas"+slot);
+        if(r.code!=0)return "基带查询失败";
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("CELL_NAS sub="+slot+" .*?bind=(\\S+).*?reg_state=(\\d+)\\(([^)]+)\\)").matcher(r.text);
+        if(!m.find())return "等待基带回报";
+        if(!m.group(1).startsWith("OK"))return "卡槽绑定待确认 · "+m.group(3);
+        return "0".equals(m.group(2))?"已脱网":m.group(3);
+    }
+    private static Output venusTool(Context c,String op)throws Exception{
+        boolean sync=op.matches("[A-Z]{2}")&&!CountryPolicy.normalize(op).isEmpty();
+        if(!Contract.VENUS||!sync&&!Arrays.asList("read","read1","restore","nas0","nas1").contains(op))throw new IllegalArgumentException();
+        String args=sync?"sync "+op:op;
+        synchronized(LOCK){
+            File f=File.createTempFile("venus-country", ".bin",c.createDeviceProtectedStorageContext().getCacheDir());
+            try{
+                copy(c,"native/venus-country",f);
+                return shell("set -e\numask 077\nd=$(mktemp -d /dev/simcontrol.XXXXXX)\n"+
+                    "trap 'rm -f \"$d/tool\"; rmdir \"$d\"' EXIT\n"+
+                    "cp "+quote(f.getAbsolutePath())+" \"$d/tool\"\nchmod 700 \"$d/tool\"\n\"$d/tool\" "+args+"\n");
+            }finally{f.delete();}
+        }
+    }
+    static String venusCountry(Context c,String op)throws Exception{
+        int slot="read1".equals(op)?1:0;
+        Output r=venusTool(c,op);
+        String result=null;
+        try(BufferedReader lines=new BufferedReader(new StringReader(r.text))){
+            String line;
+            while((line=lines.readLine())!=null){
+                if(line.matches("country=([A-Z]{2}|--) changed=(0|1 verified=1024)")){
+                    if(result!=null)throw new IOException("multiple country results");
+                    result=line;
+                }
+            }
+        }
+        if(r.code!=0||result==null)
+            throw new IOException("卡 "+(slot+1)+" 地区校验失败，代码 "+r.code);
+        ActivationTrace.write(c,slot,op+" "+result);
+        return result.substring(8,10);
+    }
+    static String efs(Context c,int slot)throws Exception{
+        if(!Contract.VENUS)return CountrySnapshot.efs(run(c,"efs",new String[]{"--read","--request-timeout","5"}).text,slot);
+        if(slot<0||slot>1)throw new IllegalArgumentException("slot");
+        return venusCountry(c,slot==0?"read":"read1");
+    }
     static SmsModel sms(Context c,int slot)throws Exception{return SmsModel.parse(run(c,"sms-flags",new String[]{"read",Integer.toString(slot+1)}).text,slot+1,false);}
     static String smsKey(SmsModel s){return s.present?s.master+":"+s.cached+":"+s.home+":"+s.roaming:"absent";}
     interface Guard{void check()throws Exception;}

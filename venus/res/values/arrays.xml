@@ -1,0 +1,8 @@
+<resources>
+    <string-array name="venus_xposed_scope">
+        <item>com.android.systemui</item>
+        <item>com.android.phone</item>
+        <item>org.codeaurora.ims</item>
+        <item>com.qualcomm.qti.cne</item>
+    </string-array>
+</resources>

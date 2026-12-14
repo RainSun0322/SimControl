@@ -5,10 +5,14 @@ import android.os.Build;
 import de.robv.android.xposed.*;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public final class HookEntry implements IXposedHookLoadPackage {
+ private static boolean uiInstalled;
  @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p)throws Throwable{
-  if(!Contract.ROM.equals(Build.FINGERPRINT))return;
+  if(!Contract.VENUS&&!Contract.ROM.equals(Build.FINGERPRINT))return;
+  if(Contract.VENUS&&"com.qualcomm.qti.cne".equals(p.packageName)){
+   VenusRelay.install(p.classLoader);return;
+  }
   if(Contract.IMS.equals(p.packageName)&&Contract.IMS.equals(p.processName)){ImsCountryHook.install(p.classLoader);return;}
-  if("com.android.systemui".equals(p.packageName)){tiles(p.classLoader);StatusIcons.install(p.classLoader);}
+  if("com.android.systemui".equals(p.packageName)&&p.packageName.equals(p.processName)&&!uiInstalled){uiInstalled=true;if(!Contract.VENUS)tiles(p.classLoader);StatusIcons.install(p.classLoader);}
   if("com.android.phone".equals(p.packageName)&&p.packageName.equals(p.processName)){
    PhoneRuntime.installData(p.classLoader);PhoneRuntime.installCountry(p.classLoader);Class<?> tracker=XposedHelpers.findClass("com.android.internal.telephony.ServiceStateTracker",p.classLoader);final java.lang.reflect.Field desired=tracker.getDeclaredField("mDesiredPowerState");desired.setAccessible(true);
    XposedBridge.hookAllMethods(tracker,"setRadioPower",new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam q){if(q.args.length>0&&Boolean.TRUE.equals(q.args[0])&&PhoneRuntime.powerOff(q.thisObject))q.args[0]=false;}});

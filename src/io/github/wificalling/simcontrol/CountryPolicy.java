@@ -47,6 +47,17 @@ public final class CountryPolicy {
         return ISO.contains(code) ? code : "";
     }
 
+    public static boolean sameHome(String expected, String live) {
+        String iso = normalize(expected);
+        return !iso.isEmpty() && iso.equals(normalize(live));
+    }
+
+    public static String epdg(String plmn) {
+        if (plmn == null || !plmn.matches("[0-9]{5,6}")) return "";
+        String mnc = (plmn.length() == 5 ? "0" : "") + plmn.substring(3);
+        return "epdg.epc.mnc" + mnc + ".mcc" + plmn.substring(0, 3) + ".pub.3gppnetwork.org";
+    }
+
     public static String select(String override, String subscriptionCountry, String simCountry) {
         if (override != null && !override.trim().isEmpty()) return normalize(override);
         String code = normalize(subscriptionCountry);

@@ -4,6 +4,10 @@ package io.github.wificalling.simcontrol;
 public final class Policy {
     public static final int OFF=0, STANDARD=1, STRICT=2;
     public static final int MANUAL=0, SSID=1, PUBLIC_IP=2;
+    public static int exclusiveRadio(int radio,int wfc){return radio & ~wfc & 3;}
+    public static boolean wifiOnlyAirplane(int active,int radio,int wfc){
+        return (active&wfc)!=0 && (active&exclusiveRadio(radio,wfc))==0;
+    }
     public static final class Plan {
         public final int radioMask,wfcMask;
         public final boolean airplane;
